@@ -43,6 +43,26 @@ export function saveGame(s: GameState): boolean {
   }
 }
 
+const KEY_BEFORE = KEY + '.before';
+const KEY_HOURLY = KEY + '.hourly';
+
+/** Legt den Stand vor Import oder Zuruecksetzen getrennt ab (wird vom Autosave nicht ueberschrieben). */
+export function keepPreImport(s: GameState): void {
+  try { ls()?.setItem(KEY_BEFORE, serialize(s)); } catch { /* voll: nicht kritisch */ }
+}
+
+/** Stuendliche Sicherung, unabhaengig von der laufenden Sicherung. */
+export function hourlyBackup(s: GameState): void {
+  const st = ls();
+  if (!st) return;
+  try {
+    const prev = st.getItem(KEY_HOURLY);
+    const old = prev ? deserialize(prev) : null;
+    if (old && Date.now() - old.savedAt < 3600_000) return;
+    st.setItem(KEY_HOURLY, serialize(s));
+  } catch { /* voll: nicht kritisch */ }
+}
+
 export function deleteGame(): void {
   const st = ls();
   st?.removeItem(KEY);

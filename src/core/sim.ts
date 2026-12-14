@@ -1,7 +1,7 @@
 // Spielkern: fester Schritt, Befehle, Kaeufe. Kein DOM, kein three.
 import {
   AUTO_LAUNCH_DELAY, CHRISTEN, CLASSES, COAST_RULES, EVENTS, EXPORT, GOALS, KONTOR_COST, MOORING, ROUTES,
-  STATIONS, TAP, TIERS, type FigureId, type StationId,
+  TAP, TIERS, type FigureId, type StationId,
 } from './balance';
 import {
   assignFleet, berthCost, captainCost, cargoOf, chainRate, eventIncome, figureCost, hammerCost, isWinter, marketDrop,
@@ -46,6 +46,8 @@ export interface Ctx {
   keepDecider?: KeepDecider;
   /** false: Werftmeister und Reeder ruhen (Testspieler steuert selbst) */
   autoFigures?: boolean;
+  /** Helling, deren Taufe gerade laeuft: kein Auto-Stapellauf */
+  holdSlip?: number;
 }
 
 export function makeCtx(p: Partial<Ctx> = {}): Ctx {
@@ -106,7 +108,7 @@ export function tap(s: GameState, ctx: Ctx): 'material' | 'time' | 'none' {
   }
   s.tapLog.push(s.t);
   if (s.kontor) {
-    for (const sh of s.fleet) if (sh.rem > 0) sh.rem = Math.max(0, sh.rem - TAP.tailwind);
+    for (const sh of s.fleet) if (sh.rem > 0) sh.rem = Math.max(1e-6, sh.rem - TAP.tailwind);
     s.tailwindLog.push(s.t);
   }
   const order = slipOrder(s);
@@ -216,6 +218,14 @@ export function launch(s: GameState, ctx: Ctx, i: number, perfect = false): bool
   const nextCls = sl.next !== null ? sl.next : cls;
   s.slips[i] = newSlip(Math.min(nextCls, s.plans));
   s.slips[i].elapsed = credit;
+  // ... und die Zimmerleute haben in der Wartezeit vorgearbeitet (sonst verliert, wer zuschaut)
+  const avail = s.driftwood > 0 ? s.driftwood - 1e-6 : s.stockP;
+  const pre = Math.min(CLASSES[s.slips[i].cls].planks, s.carpIdle ?? 0, Math.max(0, avail));
+  if (pre > 0) {
+    layPlanks(s, ctx, i, pre);
+    if (s.driftwood > 0) s.driftwood -= pre; else s.stockP -= pre;
+    s.carpIdle = (s.carpIdle ?? 0) - pre;
+  }
   return true;
 }
 
@@ -435,16 +445,13 @@ export function balanceChain(s: GameState, ctx: Ctx, n = 1000): number {
   const ids: StationId[] = ['woodcutter', 'sawpit', 'carpenter'];
   for (let k = 0; k < n; k++) {
     let st: StationId = ids[0];
-    for (const id of ids) if (rateOf(s, id) < rateOf(s, st) - 1e-9 || (Math.abs(rateOf(s, id) - rateOf(s, st)) < 1e-9 && stationCost(s, id) < stationCost(s, st))) st = id;
+    for (const id of ids) if (stationRate(s, id) < stationRate(s, st) - 1e-9 || (Math.abs(stationRate(s, id) - stationRate(s, st)) < 1e-9 && stationCost(s, id) < stationCost(s, st))) st = id;
     if (!buy(s, ctx, `st:${st}`, 1, true)) break;
     bought++;
   }
   return bought;
 }
 
-function rateOf(s: GameState, st: StationId): number {
-  return s.stations[st] * STATIONS[st].rate * 2 ** milestonesReached(s.stations[st]);
-}
 
 // ---------- Ereignisse ----------
 
@@ -511,6 +518,8 @@ export function step(s: GameState, ctx: Ctx, dt: number): void {
       sl.rig += g; s.stockR -= g;
     }
   }
+  if (s.slips.some((x) => x.ready)) s.carpIdle = (s.carpIdle ?? 0) + Math.max(0, C - used);
+  else s.carpIdle = 0;
   if (s.driftwood > 0) {
     s.driftwood = Math.max(0, s.driftwood - used);
     if (s.driftwood <= 1e-9) {
@@ -532,7 +541,7 @@ export function step(s: GameState, ctx: Ctx, dt: number): void {
     const sl = s.slips[i];
     if (sl.ready) {
       sl.readyFor += dt;
-      if (!ctx.visible || ctx.offline || sl.readyFor >= AUTO_LAUNCH_DELAY) launch(s, ctx, i, false);
+      if (!ctx.visible || ctx.offline || (sl.readyFor >= AUTO_LAUNCH_DELAY && ctx.holdSlip !== i)) launch(s, ctx, i, false);
       continue;
     }
     sl.elapsed += dt;
@@ -634,12 +643,14 @@ export function step(s: GameState, ctx: Ctx, dt: number): void {
     }
     s.incAcc = 0; s.incSecT = 0;
     const every = ctx.offline ? 10 : 1;
-    if (ctx.autoFigures !== false && (after % every === 0 || secs >= every)) {
+    // Vielfache von every/10 ueberschritten? (offline sind Schritte bis 5 s lang)
+    const crossed = (n: number) => Math.floor(after / n) > Math.floor(before / n);
+    if (ctx.autoFigures !== false && crossed(every)) {
       if (s.figures.includes('master') && s.masterOn) runMaster(s, ctx);
-      if (s.figures.includes('shipowner') && after % 10 === 0) runShipowner(s);
+      if (s.figures.includes('shipowner') && crossed(10)) runShipowner(s);
     }
     while (s.tailwindLog.length && s.tailwindLog[0] < s.t - 10) s.tailwindLog.shift();
-    if (after % 5 === 0) checkAchievements(s, ctx);
+    if (Math.floor(after / 5) > Math.floor(before / 5)) checkAchievements(s, ctx);
   }
 }
 

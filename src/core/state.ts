@@ -77,6 +77,8 @@ export interface GameState {
   stockR: number;
   stations: Record<StationId, number>;
   gifted: boolean;
+  /** ungenutzte Zimmermann-Leistung, solange ein fertiges Schiff auf den Stapellauf wartet */
+  carpIdle?: number;
   tools: number;
   hammer: number;
 

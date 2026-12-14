@@ -105,3 +105,19 @@ test.describe('reduzierte Bewegung', () => {
     expect(errs).toEqual([]);
   });
 });
+
+test('ein kurzer Klick zaehlt genau einen Tipp, Halten tippt 2/s', async ({ page }) => {
+  await page.goto('/');
+  await page.waitForTimeout(500);
+  const box = (await page.locator('#scene').boundingBox())!;
+  const taps = () => page.evaluate(() => (window as unknown as { __app: { s: { stats: { taps: number } } } }).__app.s.stats.taps);
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.8);
+  await page.mouse.down(); await page.waitForTimeout(200); await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(await taps()).toBe(1);
+  await page.mouse.down(); await page.waitForTimeout(2500); await page.mouse.up();
+  await page.waitForTimeout(200);
+  const n = await taps();
+  expect(n).toBeGreaterThanOrEqual(4);
+  expect(n).toBeLessThanOrEqual(6);
+});

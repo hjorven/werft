@@ -24,7 +24,7 @@ import { fmtInt, fmtMinutes, fmtNum, fmtPct, fmtTime } from './format';
 import { h, setText, setWidth, toggle, svg, ICONS, coin } from './dom';
 import { ACCENTS, COAST_ACCENT, palette } from './colors';
 import {
-  createTabLock, deleteGame, loadGame, loadSettings, requestPersist, saveGame, saveSettings, type TabLock,
+  createTabLock, deleteGame, hourlyBackup, keepPreImport, loadGame, loadSettings, requestPersist, saveGame, saveSettings, type TabLock,
 } from '../platform/storage';
 
 type Tab = 'yard' | 'stations' | 'fleet' | 'chart' | 'trading' | 'logbook';
@@ -82,6 +82,8 @@ export class App {
   panelSig = '';
   panelUpdaters: (() => void)[] = [];
   holdTimer = 0;
+  holding = false;
+  importArm = -1e9;
   holdNext = 0;
   spaceHeld = false;
   routeSel: number | null = null;
@@ -115,7 +117,6 @@ export class App {
       this.maybeIosImport();
     }
     if (!this.settings.lang) { this.settings.lang = getLang(); this.persistSettings(); }
-    requestPersist();
     this.applyTheme();
     this.lock = createTabLock();
     this.lock.onLost(() => this.onLockLost());
@@ -145,6 +146,7 @@ export class App {
 
   // ---------- Geruest ----------
   buildShell(): void {
+    this.scene?.dispose(); this.chart?.dispose();
     const r = this.root;
     r.textContent = '';
     const money = h('span', { class: 'v' });
@@ -198,7 +200,7 @@ export class App {
   }
 
   goalBarEl(kind: 'goal' | 'saving'): HTMLElement {
-    const b = h('button', { class: 'goalbar' + (kind === 'saving' ? ' saving' : ''), type: 'button', 'aria-label': t('hud.toggleBar') },
+    const b = h('button', { class: 'goalbar' + (kind === 'saving' ? ' saving' : ''), type: 'button', title: t('hud.toggleBar') },
       h('div', { class: 'lbl' }, svg(kind === 'goal' ? ICONS.plank : ICONS.coin, 'coin'), h('span', { class: 'nm' }), h('span', { class: 'v num' }), h('span', { class: 'dots' }, h('i'), h('i'))),
       h('div', { class: 'bar' + (kind === 'saving' ? ' acc' : '') }, h('i')));
     b.addEventListener('click', () => {
@@ -309,7 +311,7 @@ export class App {
       this.ctx.visible = visible;
       let n = 0;
       while (this.acc >= TICK && n < 400) {
-        if (this.spaceHeld || this.holdTimer) this.holdTick();
+        if (this.spaceHeld || this.holding) this.holdTick();
         step(this.s, this.ctx, TICK);
         this.acc -= TICK;
         n++;
@@ -333,8 +335,9 @@ export class App {
   }
 
   save(): void {
-    if (EMBED || !this.playing || !this.lock?.held) return;
+    if (EMBED || !this.playing || !this.lock?.held || this.away) return;
     if (!saveGame(this.s)) this.band(t('save.quota'));
+    else hourlyBackup(this.s);
   }
 
   catchUpSilently(sec: number): void {
@@ -348,7 +351,7 @@ export class App {
     const prog = h('i');
     const body = h('div', { class: 'body' }, h('p', { class: 'note' }, t('away.working')), h('div', { class: 'progress' }, prog));
     const box = h('div', { class: 'box away' }, h('h2', {}, t('away.title')), h('p', { class: 'num' }, t('away.time', { t: fmtTime(this.away.report.seconds, getLang()) })), body);
-    const m = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('away.title') }, box);
+    const m = h('div', { class: 'modal away-m', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('away.title') }, box);
     document.body.append(m);
     this.el.awayModal = m; this.el.awayBody = body; this.el.awayProg = prog;
   }
@@ -369,6 +372,7 @@ export class App {
       this.audio.unlock(); this.applyAudio(); this.audio.play('coins');
       this.el.awayModal.remove();
       this.panelSig = '';
+      this.save();
     });
     this.el.awayBody.replaceChildren(h('div', { class: 'big' }, coin(), fmtNum(r.earned, L)), kv, btn);
     btn.focus();
@@ -385,9 +389,8 @@ export class App {
         case 'launched': {
           this.sfx('splash'); this.sfx('creak');
           if (e.value > 0) { this.sfx('coins'); this.floatAtSlip(e.slip, '+' + fmtNum(e.value, L)); }
-          if (this.s.stats.launched === 1) { this.message(t('hint.hire')); }
+          if (this.s.stats.launched === 1) { this.message(t('hint.hire')); requestPersist(); }
           this.haptic(10);
-          this.panelSig = '';
           break;
         }
         case 'tripReturned': this.sfx('coins', 0.5); break;
@@ -482,21 +485,22 @@ export class App {
       lastX = e.clientX;
       this.christenInput(e.timeStamp);
       clearTimeout(this.holdTimer);
-      this.holdTimer = window.setTimeout(() => { if (down && !down.moved) { this.holdNext = this.s.t + 0.5; } else this.holdTimer = 0; }, 450);
+      this.holding = false;
+      this.holdTimer = window.setTimeout(() => { if (down && !down.moved) { this.holding = true; this.holdNext = this.s.t; } this.holdTimer = 0; }, 450);
     });
     wrap.addEventListener('pointermove', (e) => {
       if (!down || e.pointerId !== down.id) return;
       if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) {
         down.moved = true;
-        clearTimeout(this.holdTimer); this.holdTimer = 0;
+        clearTimeout(this.holdTimer); this.holdTimer = 0; this.holding = false;
         this.scene?.pan(-(e.clientX - lastX));
         lastX = e.clientX;
       }
     });
     const end = (e: PointerEvent) => {
       if (!down || e.pointerId !== down.id) return;
-      const wasHold = this.holdTimer && performance.now() - down.t > 450;
-      clearTimeout(this.holdTimer); this.holdTimer = 0;
+      const wasHold = this.holding;
+      clearTimeout(this.holdTimer); this.holdTimer = 0; this.holding = false;
       if (!down.moved && !wasHold && e.type === 'pointerup') this.sceneTap(e.clientX, e.clientY);
       down = null;
     };
@@ -537,7 +541,7 @@ export class App {
     const inField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
     if (inField) return;
     const modal = document.querySelector('.modal');
-    if (e.key === 'Escape') { if (modal && !this.away) modal.remove(); this.closeChristen(); if (this.layout === 'flat') { this.flatOpen = false; this.onResize(); } return; }
+    if (e.key === 'Escape') { const closable = [...document.querySelectorAll('.modal:not(.lock):not(.away-m)')].pop(); if (closable && !this.away) closable.remove(); this.closeChristen(); if (this.layout === 'flat') { this.flatOpen = false; this.onResize(); } return; }
     if (modal) return;
     if (e.code === 'Space') {
       const onButton = target && (target.tagName === 'BUTTON' || target.tagName === 'A');
@@ -575,17 +579,22 @@ export class App {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
         hiddenAt = Date.now();
+        this.spaceHeld = false; this.holding = false;
         this.save();
         this.audio.suspend();
       } else {
         this.audio.resume();
         const away = (Date.now() - hiddenAt) / 1000;
-        if (hiddenAt && away > 60 && this.playing && !EMBED) this.openAway(away);
+        if (hiddenAt && this.away) this.away.remaining += away; // laufende Nachrechnung verlaengern
+        else if (hiddenAt && away > 60 && this.playing && !EMBED) this.openAway(away);
         else if (hiddenAt && away > 0 && this.playing) this.catchUpSilently(Math.max(0, away - 0.25));
         this.last = performance.now();
       }
     });
     window.addEventListener('pagehide', () => this.save());
+    window.addEventListener('blur', () => { this.spaceHeld = false; this.holding = false; });
+    // Speicher dauerhaft anfragen: nur nach einer Handlung, einmal je Sitzung
+    window.addEventListener('pointerdown', () => { if (this.s.stats.launched > 0) requestPersist(); }, { once: true });
   }
 
   onLockLost(): void {
@@ -594,9 +603,15 @@ export class App {
     this.el.lockModal?.remove();
     const btn = h('button', { class: 'btn primary', type: 'button' }, t('lock.here'));
     btn.addEventListener('click', async () => {
-      const fresh = loadGame();
-      if (fresh) this.s = fresh.state;
       await this.lock?.takeOver();
+      const fresh = loadGame();
+      if (fresh) {
+        this.s = fresh.state;
+        this.panelSig = ''; this.renderTabs();
+        const gone = (Date.now() - fresh.savedAt) / 1000;
+        if (gone > 60) this.openAway(gone); else if (gone > 0) this.catchUpSilently(gone);
+      }
+      this.last = performance.now();
     });
     const m = h('div', { class: 'modal lock', role: 'dialog', 'aria-modal': 'true' }, h('div', { class: 'box' }, h('h2', {}, t('lock.title')), btn));
     document.body.append(m);
@@ -618,6 +633,7 @@ export class App {
   // ---------- Taufe ----------
   openChristen(i: number): void {
     if (this.christen || !this.s.slips[i]?.ready) return;
+    this.ctx.holdSlip = i;
     const kept = willKeep(this.s, this.ctx, i);
     const wave = h('div', { class: 'wave' });
     const el = h('div', { class: 'christen', role: 'dialog', 'aria-label': t('christen.tap') },
@@ -664,6 +680,7 @@ export class App {
   }
 
   closeChristen(): void {
+    this.ctx.holdSlip = undefined;
     this.christen?.el.remove();
     this.christen = null;
   }
@@ -795,12 +812,12 @@ export class App {
         b.addEventListener('pointerdown', () => { pressT = performance.now(); });
         b.addEventListener('click', () => {
           if (performance.now() - pressT > 550) { this.setTab('yard'); return; }
-          if (s.slips[i]?.ready) this.openChristen(i); else this.scene?.focusSlip(i);
+          if (this.s.slips[i]?.ready) this.openChristen(i); else this.scene?.focusSlip(i);
         });
         b.addEventListener('keydown', (e) => { if (e.key === 'Enter' && this.s.slips[i]?.ready) { e.preventDefault(); this.openChristen(i); } });
         strip.append(b);
       }
-      if (n > max) strip.append(h('button', { class: 'slipcard more', type: 'button' }, `+${n - max}`));
+      if (n > max) { const more = h('button', { class: 'slipcard more', type: 'button' }, `+${n - max}`); more.addEventListener('click', () => this.setTab('yard')); strip.append(more); }
     }
     const cards = strip.querySelectorAll('.slipcard:not(.more)');
     cards.forEach((el, i) => {
@@ -845,7 +862,7 @@ export class App {
     if (s.bottle && !EMBED) {
       const a = this.scene?.anchor({ bottle: true });
       if (!bb) {
-        bb = h('button', { class: 'bottle-btn', type: 'button', 'aria-label': 'Message in a bottle' }, '✉');
+        bb = h('button', { class: 'bottle-btn', type: 'button', 'aria-label': t('bottle.label') }, '✉');
         bb.addEventListener('click', (e) => { e.stopPropagation(); takeBottle(this.s, this.ctx); });
         ov.append(bb);
       }
@@ -1409,12 +1426,16 @@ export class App {
     copy.addEventListener('click', async () => { if (!ta.value) ta.value = await exportText(this.s); try { await navigator.clipboard.writeText(ta.value); setText(copy, t('menu.copied')); } catch { ta.select(); } });
     dl.addEventListener('click', async () => {
       const txt = ta.value || await exportText(this.s);
-      const a = h('a', { href: URL.createObjectURL(new Blob([txt], { type: 'text/plain' })), download: 'keel-and-plank-save.txt' });
+      const url = URL.createObjectURL(new Blob([txt], { type: 'text/plain' }));
+      const a = h('a', { href: url, download: 'keel-and-plank-save.txt' });
       a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
     });
     imp.addEventListener('click', async () => {
       const stt = await importText(ta.value);
       if (!stt) { this.band(t('menu.importBad')); return; }
+      if (performance.now() - this.importArm > 4000) { this.importArm = performance.now(); setText(imp, t('menu.importConfirm')); return; }
+      keepPreImport(this.s);
       this.s = stt; this.save(); this.applyTheme(); this.renderTabs(); this.panelSig = ''; m.remove(); this.band(t('menu.importOk'));
     });
     file.addEventListener('change', async () => { const f = file.files?.[0]; if (f) ta.value = await f.text(); });
@@ -1425,6 +1446,7 @@ export class App {
     const reset = h('button', { class: 'btn small', type: 'button' }, t('menu.reset'));
     reset.addEventListener('click', () => {
       if (performance.now() - this.resetArm > 4000) { this.resetArm = performance.now(); setText(reset, t('menu.resetConfirm')); return; }
+      keepPreImport(this.s);
       deleteGame();
       this.s = createState((Date.now() & 0x7fffffff) || 1);
       this.settings.seenTabs = ['yard']; this.settings.hints = {}; this.persistSettings();
