@@ -1,0 +1,25 @@
+import { defineConfig, devices } from '@playwright/test';
+
+// WebKit laeuft in der CI (npx playwright install --with-deps). Lokal ohne WebKit: E2E_NO_WEBKIT=1.
+const webkit = !process.env.E2E_NO_WEBKIT;
+const swiftshader = { launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } };
+
+export default defineConfig({
+  testDir: 'tests/e2e',
+  timeout: 60_000,
+  fullyParallel: true,
+  retries: process.env.CI ? 1 : 0,
+  reporter: process.env.CI ? 'github' : 'list',
+  use: { baseURL: 'http://localhost:4173', trace: 'off' },
+  webServer: { command: 'npm run preview -- --strictPort', url: 'http://localhost:4173', reuseExistingServer: true, timeout: 60_000 },
+  projects: [
+    { name: 'pc', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 }, ...swiftshader } },
+    { name: 'tablet', use: { ...devices['Desktop Chrome'], viewport: { width: 820, height: 1180 }, hasTouch: true, ...swiftshader } },
+    { name: 'phone', use: { ...devices['Pixel 7'], ...swiftshader } },
+    { name: 'phone-flat', use: { ...devices['Desktop Chrome'], viewport: { width: 844, height: 390 }, hasTouch: true, ...swiftshader } },
+    ...(webkit ? [
+      { name: 'iphone-webkit', use: { ...devices['iPhone 15'] } },
+      { name: 'ipad-webkit', use: { ...devices['iPad (gen 7)'] } },
+    ] : []),
+  ],
+});

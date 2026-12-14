@@ -1,0 +1,15 @@
+{
+  // Nur statische Dateien, kein Worker-Code. Ausliefern: npm run build && npx wrangler deploy
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jorven-werft",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "keelandplank.jorven.de", "custom_domain": true }
+  ]
+}
