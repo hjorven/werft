@@ -650,3 +650,9 @@ function stationRateFast(s: GameState, st: StationId): number {
 }
 
 export { TIERS, ROUTES };
+
+/** Vorschau fuer die Taufe: wird das fertige Schiff auf Helling i behalten? */
+export function willKeep(s: GameState, ctx: Ctx, i: number): boolean {
+  if (!s.slips[i]) return false;
+  return decideKeep(s, ctx, i).keep;
+}

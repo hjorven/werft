@@ -1,0 +1,5 @@
+The fonts in this folder are licensed under the SIL Open Font License, Version 1.1:
+- Instrument Serif (c) The Instrument Serif Project Authors
+- Inter Tight (c) The Inter Project Authors
+- IBM Plex Mono (c) IBM Corp.
+Full license text: https://openfontlicense.org/open-font-license-official-text/

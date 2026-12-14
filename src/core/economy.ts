@@ -304,3 +304,21 @@ export function chartsGain(s: GameState): number {
 export function canPrestige(s: GameState): boolean {
   return chartsGain(s) >= CHARTS.minGain;
 }
+
+/**
+ * Route in Akzent ("hier lohnt ein Schiff"): Nachfrage wenig gedeckt (L/N < 0,5) und ein weiteres Schiff der
+ * groessten Klasse bringt dort mindestens halb so viel wie auf der besten Route.
+ */
+export function routeWantsShip(s: GameState, r: number): boolean {
+  const { N } = routeParams(s, r);
+  const L = routeLoad(s, r);
+  if (L / N >= 0.5) return false;
+  let top = -1;
+  for (const sl of s.slips) if (CLASSES[sl.cls].cargo > 0) top = Math.max(top, sl.cls);
+  if (top < 0) return true;
+  const c = cargoOf(s, top);
+  const gain = (i: number) => { const l = routeLoad(s, i); return routeYield(s, i, l + c) - routeYield(s, i, l); };
+  let best = 0;
+  for (const i of s.routes) best = Math.max(best, gain(i));
+  return gain(r) >= 0.5 * best;
+}
