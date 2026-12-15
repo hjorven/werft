@@ -4,6 +4,7 @@ import { defineConfig, devices } from '@playwright/test';
 const webkit = !process.env.E2E_NO_WEBKIT;
 // Firefox ebenso nur, wenn installiert (CI). Lokal ohne Firefox: E2E_NO_FIREFOX=1.
 const firefox = !process.env.E2E_NO_FIREFOX;
+const ffGl = { launchOptions: { firefoxUserPrefs: { 'webgl.force-enabled': true } } };
 const swiftshader = { launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } };
 
 export default defineConfig({
@@ -24,8 +25,8 @@ export default defineConfig({
       { name: 'ipad-webkit', use: { ...devices['iPad (gen 7)'] } },
     ] : []),
     ...(firefox ? [
-      { name: 'pc-firefox', use: { ...devices['Desktop Firefox'], viewport: { width: 1440, height: 900 } } },
-      { name: 'phone-firefox', use: { ...devices['Desktop Firefox'], viewport: { width: 412, height: 860 }, hasTouch: true } },
+      { name: 'pc-firefox', use: { ...devices['Desktop Firefox'], viewport: { width: 1440, height: 900 }, ...ffGl } },
+      { name: 'phone-firefox', use: { ...devices['Desktop Firefox'], viewport: { width: 412, height: 860 }, hasTouch: true, ...ffGl } },
     ] : []),
   ],
 });

@@ -10,7 +10,7 @@ function watchErrors(page: Page): string[] {
 }
 
 async function tapScene(page: Page, n: number) {
-  const box = (await page.locator('#scene').boundingBox())!;
+  const box = (await page.locator('#scene-wrap').boundingBox())!;
   for (let i = 0; i < n; i++) {
     await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.8);
     await page.waitForTimeout(210);
@@ -96,7 +96,7 @@ test.describe('Tastatur', () => {
   test('Leertaste tippt, Zifferntasten wechseln Reiter', async ({ page, isMobile }) => {
     test.skip(!!isMobile, 'nur mit Tastatur');
     await page.goto('/');
-    await page.locator('#scene').click({ force: true });
+    await page.locator('#scene-wrap').click({ force: true });
     for (let i = 0; i < 25; i++) { await page.keyboard.press('Space'); await page.waitForTimeout(210); }
     await expect(page.locator('.money .v')).not.toHaveText('0', { timeout: 15_000 });
   });
@@ -115,7 +115,7 @@ test.describe('reduzierte Bewegung', () => {
 test('ein kurzer Klick zaehlt genau einen Tipp, Halten tippt 2/s', async ({ page }) => {
   await page.goto('/');
   await page.waitForTimeout(500);
-  const box = (await page.locator('#scene').boundingBox())!;
+  const box = (await page.locator('#scene-wrap').boundingBox())!;
   const taps = () => page.evaluate(() => (window as unknown as { __app: { s: { stats: { taps: number } } } }).__app.s.stats.taps);
   await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.8);
   await page.mouse.down(); await page.waitForTimeout(200); await page.mouse.up();

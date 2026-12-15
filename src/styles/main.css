@@ -40,7 +40,7 @@ button { cursor: pointer; }
 #scene { position: absolute; left: 0; top: 0; display: block; image-rendering: pixelated; outline: none; }
 #scene-still { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--ink-soft); }
 #overlay { position: absolute; inset: 0; pointer-events: none; }
-#overlay > * { pointer-events: auto; }
+#overlay > :is(a, button, .christen) { pointer-events: auto; }
 #chart-wrap { position: absolute; inset: 0; background: var(--paper); }
 #sheet { grid-area: side; display: flex; flex-direction: column; min-height: 0; background: var(--paper); border-left: 1px solid var(--ink); z-index: 4; }
 #panel { flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 12px 14px calc(16px + var(--sab)); scrollbar-width: thin; }
