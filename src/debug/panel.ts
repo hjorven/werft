@@ -17,6 +17,8 @@ export function mountDebug(app: App): void {
   if (preset > 0) {
     app.s = presetState(preset);
     if (q.get('coast')) app.s.coast = q.get('coast') as never;
+    app.el.overlay.querySelectorAll('.marit').forEach((x) => x.remove());
+    app.noteUntil = 0; app.storyNext = 0;
     app.applyTheme();
     app.renderTabs();
     app.panelSig = '';

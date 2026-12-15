@@ -33,6 +33,12 @@ function make(): GameState {
     s.driftwood = 240;
     return s;
   }
+  if (which === 'two') {
+    s.slips[0].planks = 60; s.slips[0].cls = 1;
+    s.firstLaunchAt = 5; s.stations.carpenter = 2; s.driftwood = 120; s.berths = 2; s.plans = 1;
+    s.slips.push(newSlip(0)); s.slips[1].planks = 12;
+    return s;
+  }
   s.driftwood = 0; s.gifted = true; s.firstLaunchAt = 5;
   if (which === 'ships') {
     s.tier = 3; s.berths = 7; s.plans = 6;
@@ -75,6 +81,9 @@ if (api) {
   api.resize();
   if (P.get('zoom')) api.zoom(+(P.get('zoom')!) as 1 | -1);
   if (P.get('pan')) { api.frame(s, [], 0); api.pan(+(P.get('pan')!)); }
+  (window as unknown as { __api: unknown; __s: unknown }).__api = api;
+  (window as unknown as { __api: unknown; __s: unknown }).__s = s;
+  if (P.get('q')) api.setOptions({ reducedMotion: false, calm: false, phone: P.get('phone') === '1', quality: P.get('q') as 'low' | 'mid' | 'high' });
   let frames = 0;
   const loop = (t: number) => {
     api.frame(s, [], t);

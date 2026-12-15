@@ -35,6 +35,13 @@ export const T: Record<string, Tone> = {
   paper: [0.0, 0.08, H, 0],
   water: [0, 0, 0, 5],
   reed: [0.4, 0.2, V, 0],
+  hill: [0, 0, D1, 7],
+  sky: [0, 0, H, 6],
+  cloud: [0.0, 0.42, H, 0],
+  smoke: [0.0, 0.3, H, 0],
+  shirt: [0.02, 0.3, 0.4, 0],
+  legs: [0.62, 0.2, V, 0],
+  cap: [0.5, 0.2, H, 0],
 };
 
 export interface ClassLook { L: number; B: number; D: number; S: number; F: number; masts: number; rig: 'none' | 'gaff' | 'square'; highStern: boolean; bowsprit: boolean }
@@ -56,16 +63,38 @@ export const SLIP_Z = 0.4;
 export const SHORE_Z = 3.2;
 export const WATER_Y = -0.35;
 
-/** Linienabstand in Stichpixeln */
+/** Linienabstand in Stichpixeln (1 Stichpixel = 1 CSS-px bei Qualitaet high/mid) */
 export function spacing(phone: boolean, calm: boolean): number {
-  return (phone ? 3 : 4) + (calm ? 1 : 0);
+  return 3 + (calm ? 1 : 0) + (phone ? 0 : 0);
 }
 
-/** Zoomstufen (Bildhoehe in Welt-Einheiten): nah, Werft, Uebersicht */
-export function zoomHeights(phone: boolean, tablet: boolean): [number, number, number] {
-  if (phone) return [8, 15, 26];
-  if (tablet) return [8, 20, 34];
-  return [8, 22, 40];
+export type Quality = 'low' | 'mid' | 'high';
+
+/** Geraetepixel je Stichpixel. high/mid: 1 Stichpixel = 1 CSS-px (dpr hoechstens 3), low: 1,5 CSS-px. */
+export function stitchPx(dpr: number, q: Quality): number {
+  const d = Math.min(dpr, 3);
+  return Math.max(1, Math.round(q === 'low' ? d * 1.5 : d));
+}
+
+/**
+ * Zoomstufen nah / Werft / Uebersicht: [Mindesthoehe, Mindestbreite] in Welt-Einheiten.
+ * Hochkant bestimmt die Breite die Hoehe, quer die Hoehe.
+ */
+export function zoomView(phone: boolean, tablet: boolean): [number, number][] {
+  if (phone) return [[9, 15], [13, 22], [20, 34]];
+  if (tablet) return [[11, 17], [18, 27], [30, 44]];
+  return [[14, 12], [22, 15], [40, 0]];
+}
+
+/** Anteil des Meeres am unteren Bildrand */
+export function seaShare(phone: boolean, portrait: boolean): number {
+  return phone && portrait ? 0.16 : portrait ? 0.2 : 0.26;
+}
+
+/** Hang hinter der Werft: Hoehe y an Tiefe z (Fuss bei z = -10, Kuppe bei z = -14, Hoehe 2,4) */
+export function hillY(z: number): number {
+  const t = Math.min(1, Math.max(0, (-z - 10) / 4));
+  return 2.4 * t * t * (3 - 2 * t);
 }
 
 export const CAMERA = { yaw: -29 * Math.PI / 180, pitch: 31 * Math.PI / 180, dist: 80 };

@@ -14,6 +14,7 @@ import { OfflineRun } from '../core/offline';
 import { heirloomOptions, newCoast, nextCoast, pendingThresholds } from '../core/prestige';
 import { exportText, importText } from '../core/save';
 import { ACHIEVEMENTS } from '../core/achievements';
+import { CHAPTERS, LINES, currentQuest, dueLine, markSeen, newlyCompleted, storyOf } from '../story/story';
 import { yardCandidates, payback } from '../core/automation';
 import { TICK } from '../core/balance';
 import { createScene, type SceneApi } from '../render/scene';
@@ -83,6 +84,9 @@ export class App {
   panelUpdaters: (() => void)[] = [];
   holdTimer = 0;
   holding = false;
+  lastSceneTap = 0;
+  noteUntil = 0;
+  storyNext = 0;
   importArm = -1e9;
   holdNext = 0;
   spaceHeld = false;
@@ -154,18 +158,20 @@ export class App {
     const goalBar = this.goalBarEl('goal');
     const saveBar = this.goalBarEl('saving');
     const langBtn = h('button', { class: 'icon-btn lang', type: 'button', 'aria-label': t('menu.language') });
-    const soundBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('hud.sound') });
+    const quest = h('button', { class: 'quest', type: 'button', hidden: true }, h('span', { class: 'ch' }), h('span', { class: 'tx' }), h('span', { class: 'pg' }));
+    quest.addEventListener('click', () => this.openChapters());
+    const soundBtn = h('button', { class: 'icon-btn snd', type: 'button', 'aria-label': t('hud.sound') });
     const compass = h('button', { class: 'icon-btn has-dot', type: 'button', 'aria-label': t('hud.newCoast'), hidden: true }, svg(ICONS.compass));
-    const menuBtn = h('button', { class: 'icon-btn', type: 'button', 'aria-label': t('hud.menu') }, svg(ICONS.menu));
+    const menuBtn = h('button', { class: 'icon-btn seal', type: 'button', 'aria-label': t('hud.menu') }, svg(ICONS.menu));
     langBtn.addEventListener('click', () => this.switchLang());
     soundBtn.addEventListener('click', () => { this.settings.sound = !this.settings.sound; this.applyAudio(); this.persistSettings(); });
     compass.addEventListener('click', () => this.openPrestige());
     menuBtn.addEventListener('click', () => this.openMenu());
     const hud = h('header', { id: 'hud' },
       h('div', { class: 'brand' }, h('span', { class: 'bn' }), h('small', { class: 'coast' })),
-      h('div', { class: 'hud-money' }, h('div', { class: 'money', 'aria-live': 'off' }, coin(), money), income),
+      h('div', { class: 'hud-money banderole' }, h('div', { class: 'money', 'aria-live': 'off' }, coin(), money), income),
       h('div', { class: 'hud-goal' }, goalBar, saveBar),
-      h('div', { class: 'hud-actions' }, langBtn, soundBtn, compass, menuBtn));
+      h('div', { class: 'hud-actions' }, langBtn, soundBtn, compass, menuBtn), quest);
     const canvas = h('canvas', { id: 'scene', role: 'img', tabindex: '0', 'aria-label': t('game.name') });
     const overlay = h('div', { id: 'overlay' });
     const chartCanvas = h('canvas', { class: 'chart-canvas' });
@@ -186,7 +192,7 @@ export class App {
     const tabs = h('nav', { id: 'tabs', role: 'tablist' });
     const live = h('div', { id: 'live', class: 'sr-only', 'aria-live': 'polite' });
     r.append(hud, stage, sheet, tabs, live);
-    Object.assign(this.el, { hud, money, income, goalBar, saveBar, langBtn, soundBtn, compass, menuBtn, canvas, overlay, chartWrap, chartCanvas, chartLabels, seaBadge, ctrl, sceneWrap, strip, stage, sheet, panel, tabs, live, grip });
+    Object.assign(this.el, { quest, hud, money, income, goalBar, saveBar, langBtn, soundBtn, compass, menuBtn, canvas, overlay, chartWrap, chartCanvas, chartLabels, seaBadge, ctrl, sceneWrap, strip, stage, sheet, panel, tabs, live, grip });
     this.scene = createScene(canvas);
     if (!this.scene) {
       canvas.hidden = true;
@@ -243,7 +249,7 @@ export class App {
       this.scene?.resize();
       this.chart?.setPhone(l === 'phone');
       this.chart?.resize();
-      this.scene?.setOptions({ reducedMotion: this.reducedMotion(), calm: this.settings.calm, phone: l === 'phone' || (l === 'flat' && window.innerWidth < 600) });
+      this.scene?.setOptions({ reducedMotion: this.reducedMotion(), calm: this.settings.calm, phone: l === 'phone' || (l === 'flat' && window.innerWidth < 600), quality: this.autoQ ?? undefined });
     });
     if (changed) { this.renderTabs(); this.panelSig = ''; }
   };
@@ -299,7 +305,8 @@ export class App {
   // ---------- Schleife ----------
   loop = (now: number): void => {
     requestAnimationFrame(this.loop);
-    let dt = Math.min(0.25, (now - this.last) / 1000);
+    // bis 2 s nachholen: auch bei sehr langsamen Bildern laeuft die Spielzeit wie die Uhr
+    let dt = Math.min(2, (now - this.last) / 1000);
     this.last = now;
     if (this.away) { this.stepAway(); return; }
     if (!this.s) return;
@@ -318,6 +325,7 @@ export class App {
       }
       if (n >= 400) this.acc = 0;
     }
+    this.watchFps(now);
     const ev = this.ctx.events.splice(0);
     this.handleEvents(ev);
     if (this.tab === 'chart' && this.chart) this.chart.draw(this.s, now);
@@ -326,6 +334,22 @@ export class App {
     if (now - this.lastUi > 100) { this.lastUi = now; this.updateUi(); }
     if (!EMBED && this.playing && now - this.lastSave > 10000) { this.lastSave = now; this.save(); }
   };
+
+  /** Automatische Bildqualitaet: unter 15 Bildern/s eine Stufe groeber (hoch -> mittel -> grob). */
+  autoQ: 'low' | 'mid' | 'high' | null = null;
+  fpsT0 = 0; fpsN = 0;
+  watchFps(now: number): void {
+    if (!this.scene || document.visibilityState !== 'visible' || this.tab === 'chart') { this.fpsT0 = 0; return; }
+    if (!this.fpsT0) { if (now > 4000) { this.fpsT0 = now; this.fpsN = 0; } return; }
+    this.fpsN++;
+    const span = now - this.fpsT0;
+    if (span < 3000) return;
+    const fps = (this.fpsN * 1000) / span;
+    this.fpsT0 = now; this.fpsN = 0;
+    if (fps >= 15 || this.autoQ === 'low') return;
+    this.autoQ = this.autoQ === 'mid' || this.layout === 'phone' ? 'low' : 'mid';
+    this.onResize();
+  }
 
   holdTick(): void {
     if (this.s.t >= this.holdNext) {
@@ -388,8 +412,9 @@ export class App {
         case 'ready': this.sfx('bellSmall'); break;
         case 'launched': {
           this.sfx('splash'); this.sfx('creak');
+          this.scene?.launchMoment(e.slip, e.cls, this.s.stats.perClass[e.cls] === 1);
           if (e.value > 0) { this.sfx('coins'); this.floatAtSlip(e.slip, '+' + fmtNum(e.value, L)); }
-          if (this.s.stats.launched === 1) { this.message(t('hint.hire')); requestPersist(); }
+          if (this.s.stats.launched === 1) requestPersist();
           this.haptic(10);
           break;
         }
@@ -428,8 +453,9 @@ export class App {
     const ov = this.el.overlay;
     const old = ov.querySelectorAll('.cartouche.msg');
     if (old.length >= 3) old[0].remove();
-    old.forEach((o, i) => { (o as HTMLElement).style.top = `${12 + (old.length - i) * 34}px`; });
-    const c = h('div', { class: 'cartouche msg', role: 'status' }, text);
+    const low = this.layout === 'phone' || this.layout === 'tablet';
+    old.forEach((o, i) => { const off = `${12 + (old.length - i) * 40}px`; if (low) (o as HTMLElement).style.bottom = off; else (o as HTMLElement).style.top = off; });
+    const c = h('div', { class: 'cartouche msg' + (low ? ' low' : ''), role: 'status' }, text);
     ov.append(c);
     setTimeout(() => c.classList.add('fade'), important ? 3600 : 2400);
     setTimeout(() => c.remove(), important ? 4100 : 2900);
@@ -520,7 +546,11 @@ export class App {
   }
 
   doTap(at: { x: number; y: number } | null): void {
-    const kind = tap(this.s, this.ctx);
+    this.lastSceneTap = performance.now();
+    if (this.sheetUp && (this.layout === 'phone' || this.layout === 'tablet') && at) { this.sheetUp = false; this.onResize(); this.renderTabs(); }
+    // Zeitpunkt zwischen den Takten: bei langsamen Bildern teilen sich sonst mehrere Tipps eine Spielzeit
+    const since = this.playing ? Math.min(2, Math.max(0, (performance.now() - this.last) / 1000)) * this.timeScale : 0;
+    const kind = tap(this.s, this.ctx, this.s.t + Math.min(this.acc + since, 2));
     const rect = this.el.canvas.getBoundingClientRect();
     const p = at ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     this.scene?.tapFx(p.x, p.y, kind);
@@ -704,11 +734,16 @@ export class App {
     nav.hidden = !showTabs;
     if (!vis.includes(this.tab)) this.tab = 'yard';
     nav.replaceChildren(...vis.map((tb, i) => {
-      const b = h('button', { class: 'tab', role: 'tab', type: 'button', 'aria-selected': String(tb === this.tab), title: `${t('tab.' + tb)} (${i + 1})` },
-        h('span', { class: 'lng' }, t('tab.' + tb)), h('span', { class: 'sht' }, t(`tab.${tb}.s`)));
+      const icon = { yard: ICONS.hammer, stations: ICONS.saw, fleet: ICONS.anchor, chart: ICONS.chart, trading: ICONS.scales, logbook: ICONS.book }[tb];
+      const b = h('button', { class: 'tab', role: 'tab', type: 'button', 'aria-selected': String(tb === this.tab && (this.sheetOpen() || this.tab === 'chart')), title: `${t('tab.' + tb)} (${i + 1})` },
+        svg(icon), h('span', { class: 'lng' }, t('tab.' + tb)), h('span', { class: 'sht' }, t(`tab.${tb}.s`)));
       if (!this.settings.seenTabs.includes(tb)) b.classList.add('new');
       b.addEventListener('click', () => {
-        if (tb === this.tab && (this.layout === 'phone' || this.layout === 'tablet')) { this.toggleSheet(); return; }
+        if (this.layout === 'phone' || this.layout === 'tablet') {
+          if (tb === this.tab && this.sheetUp) { this.sheetUp = false; if (tb === 'chart') this.setTab('yard'); else { this.onResize(); this.renderTabs(); } return; }
+          this.sheetUp = tb !== 'chart' || this.tab === 'chart';
+          if (tb === this.tab) { this.onResize(); this.renderTabs(); return; }
+        }
         if (this.layout === 'flat' && tb === this.tab) { this.flatOpen = !this.flatOpen; this.onResize(); return; }
         this.setTab(tb);
       });
@@ -716,7 +751,9 @@ export class App {
     }));
   }
 
-  toggleSheet(): void { this.sheetUp = !this.sheetUp; this.onResize(); }
+  toggleSheet(): void { this.sheetUp = !this.sheetUp; this.onResize(); this.renderTabs(); }
+
+  sheetOpen(): boolean { return this.layout === 'phone' || this.layout === 'tablet' ? this.sheetUp : this.layout === 'flat' ? this.flatOpen : true; }
 
   setTab(tb: Tab): void {
     this.tab = tb;
@@ -747,6 +784,8 @@ export class App {
     this.updateGoalBars();
     this.updateStrip();
     this.updateOverlay();
+    this.updateStory();
+    this.updateWorld();
     this.renderPanel(false);
     this.updateAria();
     if (this.tabsSig() !== this.el.tabs.dataset.sig) { this.el.tabs.dataset.sig = this.tabsSig(); this.renderTabs(); }
@@ -844,17 +883,14 @@ export class App {
     const s = this.s;
     const ov = this.el.overlay;
     // Startbild: Name, Zeigehand
-    const first = s.stats.taps < 3 && s.stats.launched === 0 && !this.settings.hints.tap && !EMBED;
-    let w = ov.querySelector('.welcome') as HTMLElement | null;
-    if (first && !w) {
-      w = h('div', { class: 'welcome' }, h('h1', {}, 'Keel ', h('em', {}, '&'), ' Plank'), h('p', {}, t('game.tagline')));
-      ov.append(w);
-    } else if (!first && w && s.stats.launched > 0) w.remove();
+    // Zeigehand erst, wenn 4 s lang nicht getippt wurde (am Anfang oder solange noch nichts vom Stapel lief)
+    const idle = performance.now() - this.lastSceneTap > 4000;
+    const first = s.stats.launched === 0 && idle && !EMBED && !this.christen;
     let hand = ov.querySelector('.hand') as HTMLElement | null;
     if (first) {
       const a = this.scene?.anchor({ slip: 0 });
-      if (!hand) { hand = h('div', { class: 'hand' }, h('span', {}, t('hint.tap')), svg(ICONS.hand)); ov.append(hand); }
-      if (a) { hand.style.left = (a.x - 20) + 'px'; hand.style.top = (a.y + 30) + 'px'; }
+      if (!hand) { hand = h('div', { class: 'hand' }, h('span', {}, t('hint.tapHammer')), svg(ICONS.hand)); ov.append(hand); }
+      if (a) { hand.style.left = (a.x - 24) + 'px'; hand.style.top = (a.y + 44) + 'px'; }
       else { hand.style.left = '60%'; hand.style.top = '60%'; }
     } else hand?.remove();
     // Flaschenpost als Knopf (zusaetzlich zur Trefferpruefung der Szene)
@@ -1293,8 +1329,178 @@ export class App {
       ];
       kv.replaceChildren(...rows.flatMap(([k, v]) => [h('span', {}, t(k)), h('span', { class: 'v' }, v)]));
     });
+    const seen = storyOf(s).seen;
+    const letters = LINES.filter((l) => seen.includes(l.id));
+    if (letters.length) {
+      this.section(p, t('log.letters'));
+      p.append(h('div', { class: 'letters' }, ...letters.slice().reverse().map((l) => h('p', {}, h('b', {}, l.kind === 'letter' ? t('story.who.' + l.who) : t('story.marit')), t('story.' + l.id)))));
+    }
     this.section(p, t('log.achievements', { n: s.achievements.length, m: ACHIEVEMENTS.length }));
     p.append(h('div', { class: 'ach' }, ...ACHIEVEMENTS.map((a) => h('div', { class: s.achievements.includes(a.id) ? 'on' : '' }, t('ach.' + a.id)))));
+  }
+
+  // ---------- Erzaehlung, Aufgaben, Schilder ----------
+  updateStory(): void {
+    const s = this.s, L = getLang();
+    if (EMBED) return;
+    storyOf(s);
+    // Aufgabenzeile: angeheftetes Sparziel geht vor (steht dann in der Sparleiste)
+    const q = currentQuest(s);
+    const qe = this.el.quest;
+    qe.hidden = !q;
+    if (q && !qe.hidden) {
+      setText(qe.querySelector('.ch'), t('chapter.n', { n: q.chapter + 1 }));
+      const cost = q.cost !== null && !q.step.done(s) ? ` · ${fmtNum(q.cost, L)}` : '';
+      setText(qe.querySelector('.tx'), t('quest.' + q.step.id) + cost);
+      setText(qe.querySelector('.pg'), q.progress ? `${fmtInt(q.progress[0], L)}/${fmtInt(q.progress[1], L)}` : '');
+    }
+    // Kapitel geschafft: Stempel
+    for (const c of newlyCompleted(s)) {
+      if (s.stats.launched === 0) continue;
+      const st = h('div', { class: 'stamp', role: 'status' }, t('chapter.done', { n: c + 1 }), h('small', {}, t('chapter.' + CHAPTERS[c].id)));
+      this.el.overlay.append(st);
+      this.sfx('bell');
+      setTimeout(() => st.remove(), 2600);
+    }
+    // Zettel: einer zur Zeit, mit Abstand
+    const now = performance.now();
+    if (now < this.noteUntil || now < this.storyNext || this.christen || this.away) return;
+    const line = dueLine(s);
+    if (!line) return;
+    markSeen(s, line.id);
+    this.showNote(line.kind, line.kind === 'letter' ? t('story.who.' + line.who) : t('story.marit'), t('story.' + line.id));
+  }
+
+  showNote(kind: 'marit' | 'letter', who: string, text: string): void {
+    const ov = this.el.overlay;
+    ov.querySelectorAll('.marit').forEach((x) => x.remove());
+    const n = h('div', { class: 'marit' + (kind === 'letter' ? ' letter' : ''), role: 'status' }, svg(kind === 'letter' ? ICONS.letter : ICONS.marit), h('div', {}, h('b', {}, who), text));
+    const ovTop = ov.getBoundingClientRect().top;
+    const q = this.el.quest, qr = q && !q.hidden ? q.getBoundingClientRect() : null;
+    const below = Math.max(this.el.hud.getBoundingClientRect().bottom, qr && qr.height ? qr.bottom : 0);
+    n.style.top = Math.max(8, below - ovTop + 8) + 'px';
+    ov.append(n);
+    const dur = Math.max(5000, text.length * 70);
+    this.noteUntil = performance.now() + dur;
+    this.storyNext = this.noteUntil + 1500;
+    setTimeout(() => n.classList.add('out'), dur);
+    setTimeout(() => n.remove(), dur + 400);
+    this.liveQueue.push(text);
+    setText(this.el.live, text);
+  }
+
+  openChapters(): void {
+    const s = this.s, L = getLang();
+    const q = currentQuest(s);
+    const cur = q ? q.chapter : CHAPTERS.length - 1;
+    const box = h('div', { class: 'box chapters' });
+    const close = h('button', { class: 'btn small', type: 'button' }, t('menu.close'));
+    const m = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('chapter.n', { n: cur + 1 }) }, box);
+    close.addEventListener('click', () => m.remove());
+    m.addEventListener('click', (e) => { if (e.target === m) m.remove(); });
+    box.append(h('h2', {}, t('chapter.n', { n: cur + 1 }) + ': ' + t('chapter.' + CHAPTERS[cur].id)));
+    const ul = h('ul', { class: 'steps' });
+    for (const st of CHAPTERS[cur].steps) {
+      const done = st.done(s);
+      const pg = st.n && !done ? ` (${st.n(s).map((x) => fmtInt(x, L)).join('/')})` : '';
+      ul.append(h('li', { class: done ? 'done' : '' }, (done ? '✓ ' : '○ ') + t('quest.' + st.id) + pg));
+    }
+    box.append(ul);
+    box.append(h('p', { class: 'note' }, CHAPTERS.map((c, i) => (i < cur ? '✓ ' : i === cur ? '▸ ' : '· ') + t('chapter.' + c.id)).join('   ')));
+    box.append(close);
+    document.body.append(m);
+    close.focus();
+  }
+
+  /** Kartuschen ueber den Rumpfen und Kaufschilder in der Welt (Handy, Tablet, quer). */
+  updateWorld(): void {
+    const s = this.s, L = getLang();
+    const ov = this.el.overlay;
+    const worldUi = !EMBED && this.scene && this.tab !== 'chart' && (this.layout === 'phone' || this.layout === 'tablet' || this.layout === 'flat');
+    // Kartuschen
+    const want = worldUi ? s.slips.length : 0;
+    let carts = [...ov.querySelectorAll('.slipcart')] as HTMLElement[];
+    if (carts.length !== want) {
+      carts.forEach((c) => c.remove());
+      carts = [];
+      for (let i = 0; i < want; i++) {
+        const b = h('button', { class: 'slipcart', type: 'button' }, h('span', { class: 'c' }), h('span', { class: 'r' }));
+        b.addEventListener('click', (e) => { e.stopPropagation(); if (this.s.slips[i]?.ready) this.openChristen(i); else this.scene?.focusSlip(i); });
+        ov.append(b); carts.push(b);
+      }
+    }
+    carts.forEach((el, i) => {
+      const sl = s.slips[i];
+      const a = sl ? this.scene!.anchor({ slip: i, top: true }) : null;
+      const show = !!a && a.visible && a.x > 30 && a.x < this.el.sceneWrap.clientWidth - 30 && a.y > 90 && (s.stats.launched > 0 || sl!.planks > 0);
+      el.hidden = !show;
+      if (!show || !sl) return;
+      el.style.left = a!.x + 'px'; el.style.top = a!.y + 'px';
+      const c = CLASSES[sl.cls];
+      setText(el.querySelector('.c'), t('class.' + c.id));
+      let r: string;
+      if (sl.ready) r = t('yard.ready') + ' ▲';
+      else if (sl.planks < c.planks) r = `${fmtInt(sl.planks, L)}/${fmtInt(c.planks, L)}`;
+      else r = fmtTime(Math.max(0, minTime(s, sl.cls) - sl.elapsed), L);
+      setText(el.querySelector('.r'), r);
+      toggle(el, 'ready', sl.ready);
+      el.setAttribute('aria-label', `${t('yard.slip', { n: i + 1 })}: ${t('class.' + c.id)}, ${r}`);
+    });
+    // Schilder: hoechstens 3, nach Vorrang
+    const signs: { id: BuyId; at: Parameters<SceneApi['anchor']>[0] }[] = [];
+    if (worldUi && s.stats.launched > 0) {
+      const q = currentQuest(s);
+      const where = (id: BuyId): Parameters<SceneApi['anchor']>[0] | null => {
+        if (id.startsWith('st:')) return { station: id.slice(3) as StationId };
+        if (id === 'berth') return { slip: s.berths, top: true };
+        if (id === 'plan' || id === 'tier') return { slip: 0, top: true };
+        if (id === 'tools' || id === 'hammer') return { station: 'carpenter' };
+        if (id === 'kontor') return { kontor: true };
+        return null;
+      };
+      const add = (id: BuyId) => { const at = where(id); if (at && isVisible(s, id) && !signs.some((x) => x.id === id)) signs.push({ id, at }); };
+      if (q?.step.buy) add(q.step.buy);
+      if (s.stations.carpenter < 10 && isVisible(s, 'st:carpenter')) add('st:carpenter');
+      const bn = s.gifted ? bottleneck(s) : null;
+      if (bn) add(`st:${bn}` as BuyId);
+      if (isVisible(s, 'hammer') && s.hammer < HAMMER.length && s.money >= (price(s, 'hammer') ?? Infinity)) add('hammer');
+    }
+    const shown = signs.slice(0, 3);
+    const existing = new Map([...ov.querySelectorAll('.sign')].map((x) => [(x as HTMLElement).dataset.id!, x as HTMLElement]));
+    for (const [id, el] of existing) if (!shown.some((x) => x.id === id)) el.remove();
+    const placed: { x: number; y: number }[] = [];
+    for (const sg of shown) {
+      let el = existing.get(sg.id);
+      if (!el) {
+        el = h('button', { class: 'sign', type: 'button', 'data-id': sg.id, 'data-hit': '1' }, h('span', { class: 'chains' }), h('span', { class: 'board' }, h('span', { class: 'nm' }), h('span', { class: 'seal' }, coin(), h('span', { class: 'p' }))));
+        const id = sg.id;
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (performance.now() - this.lastSceneTap < 300) return;
+          if (buy(this.s, this.ctx, id, 1)) { this.sfx('pluck'); this.haptic(8); this.panelSig = ''; }
+          else this.sfx('hammerSoft');
+        });
+        ov.append(el);
+      }
+      const a = this.scene!.anchor(sg.at);
+      if (!a || !a.visible) { el.hidden = true; continue; }
+      let x = a.x, y = a.y - 6;
+      // Ausweichen nach oben, wenn ein anderes Schild zu nah ist
+      for (const p of placed) if (Math.abs(p.x - x) < 150 && Math.abs(p.y - y) < 62) y = p.y - 64;
+      const W = this.el.sceneWrap.clientWidth;
+      x = Math.max(80, Math.min(W - 80, x));
+      if (y < 120) y = 120;
+      placed.push({ x, y });
+      el.hidden = false;
+      el.style.left = Math.round(x) + 'px'; el.style.top = Math.round(y) + 'px';
+      const pr = price(s, sg.id) ?? 0;
+      setText(el.querySelector('.nm'), this.buyName(sg.id));
+      setText(el.querySelector('.p'), fmtNum(pr, L));
+      const can = s.money >= pr && isAllowed(s, sg.id);
+      toggle(el, 'can', can);
+      (el.querySelector('.seal') as HTMLElement).style.setProperty('--fill', `${Math.round(Math.min(1, pr ? s.money / pr : 1) * 100)}%`);
+      el.setAttribute('aria-label', `${this.buyName(sg.id)}, ${fmtNum(pr, L)}`);
+    }
   }
 
   // ---------- Neue Kueste ----------

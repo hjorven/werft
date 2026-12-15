@@ -97,16 +97,19 @@ function layPlanks(s: GameState, ctx: Ctx, i: number, n: number): void {
 
 // ---------- Tippen ----------
 
-/** Ein Tipp in die Szene. Gibt zurueck, wie er gewirkt hat. */
-export function tap(s: GameState, ctx: Ctx): 'material' | 'time' | 'none' {
+/**
+ * Ein Tipp in die Szene. Gibt zurueck, wie er gewirkt hat.
+ * `at`: Zeitpunkt des Tipps in Spielzeit (darf zwischen zwei Takten liegen; Standard s.t).
+ */
+export function tap(s: GameState, ctx: Ctx, at = s.t): 'material' | 'time' | 'none' {
   s.stats.taps++;
   // gleitendes Fenster 1 s, hoechstens 5 gewertete Tipps
-  while (s.tapLog.length && s.tapLog[0] <= s.t - 1 + 1e-9) s.tapLog.shift();
+  while (s.tapLog.length && s.tapLog[0] <= at - 1 + 1e-9) s.tapLog.shift();
   if (s.tapLog.length >= TAP.maxPerSecond) {
     emit(ctx, { type: 'tap', kind: 'none', planks: 0, slip: -1 });
     return 'none';
   }
-  s.tapLog.push(s.t);
+  s.tapLog.push(at);
   if (s.kontor) {
     for (const sh of s.fleet) if (sh.rem > 0) sh.rem = Math.max(1e-6, sh.rem - TAP.tailwind);
     s.tailwindLog.push(s.t);
