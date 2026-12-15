@@ -249,7 +249,7 @@ export class App {
       this.scene?.resize();
       this.chart?.setPhone(l === 'phone');
       this.chart?.resize();
-      this.scene?.setOptions({ reducedMotion: this.reducedMotion(), calm: this.settings.calm, phone: l === 'phone' || (l === 'flat' && window.innerWidth < 600) });
+      this.scene?.setOptions({ reducedMotion: this.reducedMotion(), calm: this.settings.calm, phone: l === 'phone' || (l === 'flat' && window.innerWidth < 600), quality: this.autoQ ?? undefined });
     });
     if (changed) { this.renderTabs(); this.panelSig = ''; }
   };
@@ -325,6 +325,7 @@ export class App {
       }
       if (n >= 400) this.acc = 0;
     }
+    this.watchFps(now);
     const ev = this.ctx.events.splice(0);
     this.handleEvents(ev);
     if (this.tab === 'chart' && this.chart) this.chart.draw(this.s, now);
@@ -333,6 +334,22 @@ export class App {
     if (now - this.lastUi > 100) { this.lastUi = now; this.updateUi(); }
     if (!EMBED && this.playing && now - this.lastSave > 10000) { this.lastSave = now; this.save(); }
   };
+
+  /** Automatische Bildqualitaet: unter 15 Bildern/s eine Stufe groeber (hoch -> mittel -> grob). */
+  autoQ: 'low' | 'mid' | 'high' | null = null;
+  fpsT0 = 0; fpsN = 0;
+  watchFps(now: number): void {
+    if (!this.scene || document.visibilityState !== 'visible' || this.tab === 'chart') { this.fpsT0 = 0; return; }
+    if (!this.fpsT0) { if (now > 4000) { this.fpsT0 = now; this.fpsN = 0; } return; }
+    this.fpsN++;
+    const span = now - this.fpsT0;
+    if (span < 3000) return;
+    const fps = (this.fpsN * 1000) / span;
+    this.fpsT0 = now; this.fpsN = 0;
+    if (fps >= 15 || this.autoQ === 'low') return;
+    this.autoQ = this.autoQ === 'mid' || this.layout === 'phone' ? 'low' : 'mid';
+    this.onResize();
+  }
 
   holdTick(): void {
     if (this.s.t >= this.holdNext) {
@@ -531,7 +548,9 @@ export class App {
   doTap(at: { x: number; y: number } | null): void {
     this.lastSceneTap = performance.now();
     if (this.sheetUp && (this.layout === 'phone' || this.layout === 'tablet') && at) { this.sheetUp = false; this.onResize(); this.renderTabs(); }
-    const kind = tap(this.s, this.ctx);
+    // Zeitpunkt zwischen den Takten: bei langsamen Bildern teilen sich sonst mehrere Tipps eine Spielzeit
+    const since = this.playing ? Math.min(2, Math.max(0, (performance.now() - this.last) / 1000)) * this.timeScale : 0;
+    const kind = tap(this.s, this.ctx, this.s.t + Math.min(this.acc + since, 2));
     const rect = this.el.canvas.getBoundingClientRect();
     const p = at ?? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
     this.scene?.tapFx(p.x, p.y, kind);
