@@ -9,6 +9,16 @@ function watchErrors(page: Page): string[] {
   return errs;
 }
 
+/** Zustand fuer Fehlermeldungen: Tipps, Spielzeit, was an der Tippstelle liegt */
+async function diag(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const a = (window as unknown as { __app?: { s: { t: number; stats: { taps: number; launched: number }; slips: { planks: number }[] } } }).__app;
+    const w = document.querySelector('#scene-wrap')!.getBoundingClientRect();
+    const e = document.elementFromPoint(w.x + w.width * 0.4, w.y + w.height * 0.8);
+    return JSON.stringify({ t: a?.s.t, taps: a?.s.stats.taps, launched: a?.s.stats.launched, planks: a?.s.slips[0]?.planks, hit: e ? `${e.tagName}#${e.id}.${e.className}` : null });
+  });
+}
+
 async function tapScene(page: Page, n: number) {
   const box = (await page.locator('#scene-wrap').boundingBox())!;
   for (let i = 0; i < n; i++) {
@@ -26,7 +36,7 @@ test.describe('erster Besuch', () => {
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/${info.project.name}-start.png` });
     await tapScene(page, 25);
-    await expect(page.locator('.money .v')).not.toHaveText('0', { timeout: 15_000 });
+    await expect(page.locator('.money .v'), await diag(page)).not.toHaveText('0', { timeout: 15_000 });
     const money = Number(await page.locator('.money .v').textContent());
     expect(money).toBeGreaterThanOrEqual(12);
     // Einfuehrung: Kapitelzeile und ein Zettel von Marit
@@ -98,7 +108,7 @@ test.describe('Tastatur', () => {
     await page.goto('/');
     await page.locator('#scene-wrap').click({ force: true });
     for (let i = 0; i < 25; i++) { await page.keyboard.press('Space'); await page.waitForTimeout(210); }
-    await expect(page.locator('.money .v')).not.toHaveText('0', { timeout: 15_000 });
+    await expect(page.locator('.money .v'), await diag(page)).not.toHaveText('0', { timeout: 15_000 });
   });
 });
 

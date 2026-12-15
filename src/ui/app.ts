@@ -305,7 +305,8 @@ export class App {
   // ---------- Schleife ----------
   loop = (now: number): void => {
     requestAnimationFrame(this.loop);
-    let dt = Math.min(0.25, (now - this.last) / 1000);
+    // bis 2 s nachholen: auch bei sehr langsamen Bildern laeuft die Spielzeit wie die Uhr
+    let dt = Math.min(2, (now - this.last) / 1000);
     this.last = now;
     if (this.away) { this.stepAway(); return; }
     if (!this.s) return;
