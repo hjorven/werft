@@ -1,5 +1,4 @@
 The fonts in this folder are licensed under the SIL Open Font License, Version 1.1:
-- Instrument Serif (c) The Instrument Serif Project Authors
-- Inter Tight (c) The Inter Project Authors
-- IBM Plex Mono (c) IBM Corp.
+- EB Garamond (c) 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)
+- IM Fell English, IM Fell English SC (c) Igino Marini, digitised from the Fell Types (via Google Fonts)
 Full license text: https://openfontlicense.org/open-font-license-official-text/

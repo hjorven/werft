@@ -79,6 +79,8 @@ export interface GameState {
   gifted: boolean;
   /** ungenutzte Zimmermann-Leistung, solange ein fertiges Schiff auf den Stapellauf wartet */
   carpIdle?: number;
+  /** Erzaehlung: gesehene Zettel, erledigte Kapitel dieses Laufs, Zaehlerstand bei Laufbeginn */
+  story?: { seen: string[]; ch: number[]; base: { launched: number; kept: number; trips: number; perClass: number[] } };
   tools: number;
   hammer: number;
 

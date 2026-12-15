@@ -1,24 +1,35 @@
 // Szene "Kupferstich-Hafen": Three.js, orthografische Kamera, Stichpixel, Farbindex + Kennung, Umriss im Ausgabe-Durchgang.
 import * as THREE from 'three';
-import { CLASSES, GOALS, type GoalId } from '../core/balance';
+import { CLASSES, GOALS, type GoalId, type StationId } from '../core/balance';
 import { bottleneck, storageCap } from '../core/economy';
 import type { GameState } from '../core/state';
 import type { GameEvent } from '../core/sim';
 import { BOX, CONE, CYL, CYL_T, PLANE, Parts, SPHERE, gable, house } from './geo';
 import { finishedShipGeometry, frameMatrices, keelParts, plankMatrices, rigLayout, sailMatrix, visibleCount, type RigLayout } from './hull';
 import { engraveFrag, engraveVert, outFrag, outVert, waterFrag } from './shaders';
-import { ANIM_FPS, CAMERA, LOOKS, SHORE_Z, SLIP_GAP, SLIP_X0, SLIP_Z, T, WATER_Y, spacing, zoomHeights, type Tone } from './style';
+import { ANIM_FPS, CAMERA, LOOKS, SHORE_Z, SLIP_GAP, SLIP_X0, SLIP_Z, T, WATER_Y, hillY, seaShare, spacing, stitchPx, zoomView, type Quality, type Tone } from './style';
 
 export interface SceneTheme { paper: string; ink: string; accent: string; night: boolean }
-export interface SceneOptions { reducedMotion: boolean; calm: boolean; phone: boolean }
+export interface SceneOptions {
+  reducedMotion: boolean; calm: boolean; phone: boolean;
+  /** low: grobere Stichpixel, weniger Leben; mid: feiner Stich, weniger Leben; high: alles. Standard: Handy mid, sonst high. */
+  quality?: Quality;
+}
+export type SceneArea = 'yard' | 'timber' | 'harbour';
+export type AnchorQuery = { slip: number; top?: boolean } | { station: StationId } | { kontor: true } | { bottle: true };
 export interface SceneApi {
   resize(): void;
   frame(s: GameState, events: GameEvent[], now: number): void;
   setTheme(t: SceneTheme): void;
   setOptions(o: SceneOptions): void;
   hitTest(clientX: number, clientY: number): { kind: 'ship'; slip: number } | { kind: 'bottle' } | null;
-  anchor(what: { slip: number } | { kontor: true } | { bottle: true }): { x: number; y: number; visible: boolean } | null;
+  /** CSS-Koordinaten relativ zur Canvas, auf ganze Stichpixel gerundet. slip+top: Punkt ueber Mastspitze/Rumpf fuer ein Schild. */
+  anchor(what: AnchorQuery): { x: number; y: number; visible: boolean } | null;
   focusSlip(i: number): void;
+  /** Kamera faehrt zum Bereich (Werft, Holzkette, Hafen). */
+  focusArea(area: SceneArea): void;
+  /** Stapellauf-Darstellung: Spritzer, Welle, Muetzen; Kamerafahrt nur bei firstOfClass (und ohne reduzierte Bewegung). */
+  launchMoment(slip: number, cls: number, firstOfClass: boolean): void;
   pan(dxCss: number): void;
   zoom(dir: 1 | -1): void;
   tapFx(clientX: number, clientY: number, kind: 'material' | 'time' | 'none'): void;
@@ -58,6 +69,8 @@ interface SlipView {
 interface Flyer { a: THREE.Vector3; b: THREE.Vector3; t0: number; dur: number; h: number; s: number; slip: number }
 interface Speck { p: THREE.Vector3; v: THREE.Vector3; t0: number; life: number }
 interface Ghost { cls: number; x: number; t0: number; kept: boolean }
+interface Ring { p: THREE.Vector3; t0: number; dur: number; size: number }
+interface Cinema { t0: number; dur: number; x: number; prevZoom: number; prevX: number; prevPanned: boolean; prevUserZoom: boolean }
 
 function hexColor(c: string): THREE.Color {
   return new THREE.Color().setStyle(c, THREE.LinearSRGBColorSpace);
@@ -102,6 +115,16 @@ class Engraving implements SceneApi {
   private figBody: THREE.InstancedMesh;
   private figHead: THREE.InstancedMesh;
   private figArm: THREE.InstancedMesh;
+  private figLegs: THREE.InstancedMesh;
+  private capIM: THREE.InstancedMesh;
+  private smokeIM: THREE.InstancedMesh;
+  private ringIM: THREE.InstancedMesh;
+  private clouds: THREE.InstancedMesh | null = null;
+  private cloudBase: [number, number, number, number][] = [];
+  private chimney = new THREE.Vector3(12, 5, -20);
+  private rings: Ring[] = [];
+  private caps: Speck[] = [];
+  private cinema: Cinema | null = null;
   private logsIM: THREE.InstancedMesh;
   private planksIM: THREE.InstancedMesh;
   private ropeIM: THREE.InstancedMesh;
@@ -155,9 +178,14 @@ class Engraving implements SceneApi {
       },
     });
     // feste Pools
-    this.figBody = this.im(CYL_T, 48, { tone: T.figure, inst: true });
+    // Figuren in klaren Flaechen: helles Hemd, dunkle Hose, Kopf hell, Arm dunkel
+    this.figBody = this.im(CYL_T, 48, { tone: T.shirt, inst: true });
     this.figHead = this.im(SPHERE, 48, { tone: T.head, inst: true });
     this.figArm = this.im(BOX, 48, { tone: T.post, inst: true });
+    this.figLegs = this.im(BOX, 48, { tone: T.legs, inst: true });
+    this.capIM = this.im(CYL, 16, { tone: T.cap, inst: true });
+    this.smokeIM = this.im(SPHERE, 10, { tone: T.smoke, inst: true });
+    this.ringIM = this.im(new THREE.TorusGeometry(1, 0.06, 3, 28), 4, { tone: T.paper, inst: true });
     this.logsIM = this.im(CYL, 60, { tone: T.log, inst: false });
     this.planksIM = this.im(BOX, 60, { tone: T.plank, inst: false });
     this.ropeIM = this.im(new THREE.CylinderGeometry(0.5, 0.5, 1, 10), 24, { tone: T.rope });
@@ -177,6 +205,7 @@ class Engraving implements SceneApi {
     this.pennant = this.mesh(new Parts().add(PLANE, T.paper, 0.6, 0, 0, 0, 0, 0, 1.2, 0.5, 1).merge(), {});
     this.beam = this.mesh(new Parts().add(BOX, T.paper, 6, 0, 0, 0, 0, 0.04, 12, 0.08, 0.08).add(BOX, T.paper, 6, 0, 0, 0, 0, -0.04, 12, 0.08, 0.08).merge(), {});
     this.sketchSlip = this.mesh(this.rampGeometry(12), { sketch: true });
+    for (const o of [this.figLegs, this.capIM, this.smokeIM, this.ringIM]) this.scene.add(o);
     for (const o of [this.figBody, this.figHead, this.figArm, this.logsIM, this.planksIM, this.ropeIM, this.driftIM, this.flyIM, this.dustIM, this.gullIM, this.snowIM, this.bottle, this.barge, this.arrow, this.pennant, this.beam, this.sketchSlip]) this.scene.add(o);
     for (let k = 0; k < CLASSES.length; k++) {
       const im = this.im(finishedShipGeometry(k), FLEET_CAP, { inst: true, thick: true, idAttr: true, strake: LOOKS[k].S / LOOKS[k].D });
@@ -249,16 +278,30 @@ class Engraving implements SceneApi {
   }
 
   private onLost = (e: Event) => { e.preventDefault(); this.lost = true; };
-  private onRestored = () => { this.lost = false; this.makeTargets(); this.dirty = true; };
+  private onRestored = () => {
+    this.lost = false;
+    // Render-Ziele neu anlegen, Welt neu aufbauen (Geometrien/Materialien laedt three.js neu hoch)
+    this.makeTargets();
+    this.worldKey = ''; this.layoutKey = '';
+    this.resize();
+    this.dirty = true;
+  };
+
+  private quality(): Quality {
+    return this.opts.quality ?? (this.isPhone() ? 'mid' : 'high');
+  }
+
+  private isPhone(): boolean {
+    return this.opts.phone || this.cssW < 600;
+  }
 
   resize(): void {
     const r = this.canvas.getBoundingClientRect();
     this.cssW = Math.max(1, r.width || this.canvas.clientWidth || 1);
     this.cssH = Math.max(1, r.height || this.canvas.clientHeight || 1);
     this.dpr = window.devicePixelRatio || 1;
-    const phone = this.opts.phone || this.cssW < 600;
-    const k = phone ? 1.5 : 2;
-    this.p = Math.max(1, Math.round(k * this.dpr));
+    const phone = this.isPhone();
+    this.p = stitchPx(this.dpr, this.quality());
     this.devW = Math.max(1, Math.round(this.cssW * this.dpr));
     this.devH = Math.max(1, Math.round(this.cssH * this.dpr));
     this.renderer.setSize(this.devW, this.devH, false);
@@ -284,7 +327,7 @@ class Engraving implements SceneApi {
   }
 
   setOptions(o: SceneOptions): void {
-    const resize = o.phone !== this.opts.phone || o.calm !== this.opts.calm;
+    const resize = o.phone !== this.opts.phone || o.calm !== this.opts.calm || o.quality !== this.opts.quality;
     this.opts = { ...o };
     if (resize) this.resize();
     this.dirty = true;
@@ -327,10 +370,56 @@ class Engraving implements SceneApi {
     this.U.uSnow.value = coast === 'ice' ? 1 : 0;
     this.outMat.uniforms.uFog.value = coast === 'fog' ? 1 : 0;
 
-    // Baeume
+    // Hang hinter der Werft (Fuss z -10, Kuppe z -14, Dorf auf der Kuppe), dahinter Himmel als senkrechte Wand
+    this.world.add(this.mesh(this.hillGeometry(), { id: 1 }));
+    const sky = new Parts().add(PLANE, T.sky, 20, 22, 0, 0, 0, 0, 420, 50, 1).merge();
+    const skyM = this.mesh(sky, {});
+    skyM.position.set(0, 0, -18.6);
+    this.world.add(skyM);
+    // Dorf am Hang: Haeuser mit Satteldach, eines mit Schornstein (Rauch)
+    if (coast !== 'reef') {
+      const v = new Parts();
+      const spots: [number, number, number, number, number][] = [
+        [4, -15.2, 1.9, 1.6, 1.4], [8, -16.2, 2.2, 1.7, 1.6], [12, -15.4, 1.8, 1.5, 1.3], [16, -16.6, 2.4, 1.8, 1.7],
+        [20.5, -15.6, 1.9, 1.6, 1.4], [25, -16.8, 2.1, 1.7, 1.6], [0.5, -16.8, 1.8, 1.5, 1.3], [29, -15.4, 1.8, 1.5, 1.3],
+        [-3.5, -15.8, 1.6, 1.4, 1.2], [-8, -16.6, 1.8, 1.5, 1.3], [33, -16.4, 2.0, 1.6, 1.5],
+      ];
+      spots.forEach(([x, z, w, d, hgt], k) => {
+        const y = hillY(z);
+        const sub = new Parts();
+        house(sub, 0, 0, w, d, hgt, k % 3 === 1 ? T.wallDark : T.wall, k % 2 ? T.roofDark : T.roof, (rnd() - 0.5) * 0.4);
+        const g = sub.merge();
+        g.translate(x, y, z);
+        v.list.push(g);
+      });
+      // Schornstein am Haus 2
+      v.add(BOX, T.wallDark, 8.5, hillY(-16.2) + 2.5, -16.2, 0, 0, 0, 0.3, 0.8, 0.3);
+      this.chimney.set(8.5, hillY(-16.2) + 3.0, -16.2);
+      // Kirche als Wegmarke
+      const cy = hillY(-16);
+      v.add(BOX, T.wall, 38, cy + 1.2, -16, 0, 0, 0, 1.8, 2.4, 2.8);
+      v.add(BOX, T.wall, 38, cy + 2.6, -17.2, 0, 0, 0, 1.1, 5.2, 1.1);
+      v.add(CONE, T.roofDark, 38, cy + 5.8, -17.2, 0, Math.PI / 4, 0, 1.5, 1.4, 1.5);
+      const r = gable(1.8, 2.8, 0.9); r.translate(38, cy + 2.4, -16); v.add(r, T.roof); r.dispose();
+      this.world.add(this.mesh(v.merge(), {}));
+    }
+    // Wolken: gestochene Kumuli, ziehen langsam (Ambient)
+    const cg = new Parts()
+      .add(SPHERE, T.cloud, 0, 0, 0, 0, 0, 0, 5.0, 1.8, 1.2)
+      .add(SPHERE, T.cloud, 1.6, 0.7, 0, 0, 0, 0, 3.2, 2.2, 1.0)
+      .add(SPHERE, T.cloud, -1.4, 0.5, 0, 0, 0, 0, 2.8, 1.7, 1.0).merge();
+    this.clouds?.geometry.dispose();
+    if (this.clouds) { this.scene.remove(this.clouds); (this.clouds.material as THREE.Material).dispose(); }
+    this.clouds = this.im(cg, 6, { inst: true });
+    this.cloudBase = [];
+    for (let k = 0; k < 6; k++) this.cloudBase.push([-30 + k * 26 + rnd() * 10, 4.5 + rnd() * 4, -18.2, 0.5 + rnd() * 0.4]);
+    this.scene.add(this.clouds);
+
+    // Baeume: Wald links am Hang, Reihe auf der Kuppe
     const trees: [number, number, number][] = [];
-    for (let i = 0; i < 34; i++) trees.push([-34 + rnd() * 12, -16 + rnd() * 12, 0.8 + rnd() * 0.5]);
-    for (let i = 0; i < 46; i++) trees.push([-24 + rnd() * 90, -21 - rnd() * 5, 0.7 + rnd() * 0.5]);
+    for (let i = 0; i < 34; i++) trees.push([-34 + rnd() * 12, -17 + rnd() * 13, 0.8 + rnd() * 0.5]);
+    for (let i = 0; i < 40; i++) trees.push([-40 + rnd() * 110, -17.4 - rnd() * 1.0, 0.45 + rnd() * 0.3]);
+    for (let i = 0; i < 12; i++) trees.push([-20 + rnd() * 16, -11 - rnd() * 5, 0.6 + rnd() * 0.3]);
     const trunk = new Parts().add(CYL, T.trunk, 0, 0.6, 0, 0, 0, 0, 0.26, 1.2, 0.26).merge();
     let crown: THREE.BufferGeometry;
     if (coast === 'fjord' || coast === 'ice') crown = new Parts().add(CONE, T.crownDark, 0, 2.2, 0, 0, 0, 0, 1.3, 3.2, 1.3).add(CONE, T.crownDark, 0, 3.4, 0, 0, 0, 0, 0.9, 2.2, 0.9).merge();
@@ -344,7 +433,7 @@ class Engraving implements SceneApi {
     const cIM = this.im(crown, trees.length, { inst: true });
     const m = new THREE.Matrix4();
     trees.forEach(([x, z, sc], i) => {
-      m.compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(UP, rnd() * 6), new THREE.Vector3(sc, coast === 'reef' ? sc * 1.6 : sc, sc));
+      m.compose(new THREE.Vector3(x, hillY(z), z), new THREE.Quaternion().setFromAxisAngle(UP, rnd() * 6), new THREE.Vector3(sc, coast === 'reef' ? sc * 1.6 : sc, sc));
       tIM.setMatrixAt(i, m); cIM.setMatrixAt(i, m);
     });
     tIM.count = cIM.count = trees.length;
@@ -368,6 +457,26 @@ class Engraving implements SceneApi {
     if (land.list.length) this.world.add(this.mesh(land.merge(), {}));
   }
 
+  /** Hang als Flaeche: Fuss bei z -10, Kuppe z -14, oben eben bis zum Himmel bei z -18,6. */
+  private hillGeometry(): THREE.BufferGeometry {
+    const g = new THREE.PlaneGeometry(260, 11, 1, 22);
+    g.rotateX(-Math.PI / 2);
+    const pa = g.attributes.position;
+    for (let i = 0; i < pa.count; i++) {
+      const z = pa.getZ(i) - 13.5; // -19 .. -8
+      pa.setZ(i, z);
+      pa.setY(i, hillY(z) - 0.02);
+    }
+    g.translate(20, 0, 0);
+    g.computeVertexNormals();
+    const n = pa.count;
+    const a = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) a.set(T.hill, i * 4);
+    g.setAttribute('aMat', new THREE.BufferAttribute(a, 4));
+    g.deleteAttribute('uv');
+    return g;
+  }
+
   private building(key: string, make: () => THREE.BufferGeometry, x: number, z: number, opts: MatOpts = {}): THREE.Mesh {
     let b = this.buildings.get(key);
     if (!b) {
@@ -375,7 +484,7 @@ class Engraving implements SceneApi {
       this.buildings.set(key, b);
       this.world.add(b);
     }
-    b.position.set(x, 0, z);
+    b.position.set(x, hillY(z), z);
     return b;
   }
 
@@ -407,12 +516,20 @@ class Engraving implements SceneApi {
       p.add(BOX, T.wallDark, 0, 0.9, -0.9, 0, 0, 0, 2.2, 1.8, 0.5);
       return p.merge();
     }, SLIP_X0 - 3.2, -4.6);
+    // Reste einer alten Helling (Sturm): schiefe Pfosten und ein Spantengerippe, bis Bauplatz 2 gekauft ist
+    this.building('ruin', () => {
+      const p = new Parts();
+      for (let k = 0; k < 5; k++) p.add(BOX, T.post, -0.9 + (k % 2) * 1.8, 0.45, -3 + k * 1.4, 0.25 * (k % 3 - 1), 0, 0.3 * ((k + 1) % 3 - 1), 0.16, 0.9 + (k % 2) * 0.5, 0.16);
+      for (let k = 0; k < 4; k++) p.add(BOX, T.frame, 0, 0.55, -2.4 + k * 1.3, 0, 0, 0.6 - k * 0.3, 1.8, 0.12, 0.12);
+      p.add(BOX, T.woodDark, 0.2, 0.08, 0, 0, 0.1, 0, 0.3, 0.14, 6.5);
+      return p.merge();
+    }, SLIP_X0 + SLIP_GAP[0], SLIP_Z - 0.5);
     const rope = this.building('ropewalk', () => {
       const p = new Parts();
       p.add(BOX, T.wall, 0, 0.5, 0, 0, 0, 0, 18, 1.0, 1.4);
       const r = gable(18, 1.4, 0.6); p.add(r, T.roofDark, 0, 1.0, 0); r.dispose();
       return p.merge();
-    }, 2, -13);
+    }, 2, -9.2);
     rope.visible = s.plans >= 2;
     // Kontor mit Flaggenmast
     const kontor = this.building('kontor', () => {
@@ -431,8 +548,8 @@ class Engraving implements SceneApi {
     const goalPos: Record<GoalId, [number, number]> = {
       crane: [SLIP_X0 - 3.4, -2.0],
       lighthouse: [R + 34, 9],
-      market: [R + 10, -11],
-      sailloft: [14.5, -13],
+      market: [R + 10, -8.4],
+      sailloft: [14.5, -9.0],
       quay: [R + 6, 4],
       customs: [R + 22, -1.5],
     };
@@ -624,8 +741,12 @@ class Engraving implements SceneApi {
     for (const k of ['hut', 'sawpit', 'bench']) {
       const b = this.buildings.get(k)!;
       this.setAccent(b, bn !== null && accKey[bn] === k);
-      b.visible = k === 'bench' ? s.stations.carpenter > 0 : s.gifted || s.driftwood <= 0;
+      if (k === 'bench') { b.visible = true; this.setSketch(b, s.stations.carpenter === 0); }
+      else b.visible = s.gifted || s.driftwood <= 0;
     }
+    const ruin = s.berths < 2 && s.tier === 0;
+    this.buildings.get('ruin')!.visible = ruin;
+    if (ruin) this.sketchSlip.visible = false;
     if (bn && accKey[bn]) {
       const b = this.buildings.get(accKey[bn])!;
       this.arrow.visible = true;
@@ -692,16 +813,22 @@ class Engraving implements SceneApi {
     this.driftIM.count = n; this.driftIM.instanceMatrix.needsUpdate = true;
   }
 
+  /** Figur, ca. 1,5 Einheiten hoch: dunkle Hose, helles Hemd, heller Kopf mit dunkler Kappe, Hammer-Arm. */
   private figure(n: number, x: number, z: number, ry: number, swing: number): number {
     if (n >= 48) return n;
     const m = new THREE.Matrix4(), q = new THREE.Quaternion().setFromAxisAngle(UP, ry);
-    m.compose(new THREE.Vector3(x, 0.36, z), q, new THREE.Vector3(0.42, 0.72, 0.42));
+    const y0 = hillY(z);
+    m.compose(new THREE.Vector3(x, y0 + 0.33, z), q, new THREE.Vector3(0.36, 0.66, 0.24));
+    this.figLegs.setMatrixAt(n, m);
+    m.compose(new THREE.Vector3(x, y0 + 0.92, z), q, new THREE.Vector3(0.56, 0.56, 0.42));
     this.figBody.setMatrixAt(n, m);
-    m.compose(new THREE.Vector3(x, 0.86, z), q, new THREE.Vector3(0.3, 0.3, 0.3));
+    m.compose(new THREE.Vector3(x, y0 + 1.36, z), q, new THREE.Vector3(0.34, 0.34, 0.34));
     this.figHead.setMatrixAt(n, m);
-    const arm = new THREE.Vector3(0.25, 0, 0.12).applyQuaternion(q);
-    const aq = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.4 - swing * 1.1));
-    m.compose(new THREE.Vector3(x + arm.x, 0.62 + swing * 0.1, z + arm.z), aq, new THREE.Vector3(0.48, 0.07, 0.07));
+    const arm = new THREE.Vector3(0.34, 0, 0.16).applyQuaternion(q);
+    // Hammer-Pose: oben ausholen (swing 1) / zuschlagen (0)
+    const aq = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.5 + swing * 1.6));
+    const reach = new THREE.Vector3(0.3, 0, 0).applyQuaternion(aq);
+    m.compose(new THREE.Vector3(x + arm.x + reach.x, y0 + 1.08 + reach.y, z + arm.z + reach.z), aq, new THREE.Vector3(0.62, 0.11, 0.11));
     this.figArm.setMatrixAt(n, m);
     return n + 1;
   }
@@ -713,15 +840,22 @@ class Engraving implements SceneApi {
     const sw = (k: number) => (this.opts.reducedMotion ? 0.3 : ((beat + k) % 3 === 0 ? 1 : 0));
     let n = 0;
     const wc = Math.min(cap, s.stations.woodcutter);
-    for (let k = 0; k < wc; k++) n = this.figure(n, -21 - (k % 3) * 1.2, -5.8 - Math.floor(k / 3) * 1.3 + (k % 2) * 0.4, 0.8, sw(k));
+    for (let k = 0; k < wc; k++) n = this.figure(n, -21 - (k % 3) * 1.4, -5.6 - Math.floor(k / 3) * 1.5 + (k % 2) * 0.4, 0.8, sw(k));
     const sp = Math.min(cap, s.stations.sawpit);
-    for (let k = 0; k < sp; k++) n = this.figure(n, -14.6 + (k - (sp - 1) / 2) * 1.0, -5.6, 0, sw(k + 1));
+    for (let k = 0; k < sp; k++) n = this.figure(n, -14.6 + (k - (sp - 1) / 2) * 1.2, -5.4, 0, sw(k + 1));
     const cp = Math.min(cap, s.stations.carpenter);
+    if (cp === 0 && s.slips.length) {
+      // Du selbst am Kiel: schlaegt beim Tippen zu
+      const v0 = this.slipViews[0];
+      const look = LOOKS[s.slips[0].cls];
+      const hit = v0 && this.now - v0.lastPlankT < 160 ? 0 : 1;
+      n = this.figure(n, this.slipX(0) - (look.B / 2 + 0.8), SLIP_Z + 0.4, Math.PI / 2, this.opts.reducedMotion ? 0.3 : hit);
+    }
     for (let k = 0; k < cp; k++) {
       const i = k % Math.max(1, s.slips.length);
       const look = LOOKS[s.slips[i]?.cls ?? 0];
       const side = Math.floor(k / Math.max(1, s.slips.length)) % 2 === 0 ? -1 : 1;
-      n = this.figure(n, this.slipX(i) + side * (look.B / 2 + 0.7), SLIP_Z + (k % 3) * 0.9 - 0.9, side > 0 ? -Math.PI / 2 : Math.PI / 2, sw(k + 2));
+      n = this.figure(n, this.slipX(i) + side * (look.B / 2 + 0.8), SLIP_Z + (k % 3) * 1.1 - 1.1, side > 0 ? -Math.PI / 2 : Math.PI / 2, sw(k + 2));
     }
     if (s.plans >= 2) {
       const rw = Math.min(cap, s.stations.ropewalk);
@@ -730,8 +864,8 @@ class Engraving implements SceneApi {
         n = this.figure(n, -6 + k * 3.4 + walk * 2, -11.6, Math.PI, 0);
       }
     }
-    this.figBody.count = this.figHead.count = this.figArm.count = n;
-    for (const im of [this.figBody, this.figHead, this.figArm]) im.instanceMatrix.needsUpdate = true;
+    this.figBody.count = this.figHead.count = this.figArm.count = this.figLegs.count = n;
+    for (const im of [this.figBody, this.figHead, this.figArm, this.figLegs]) im.instanceMatrix.needsUpdate = true;
   }
 
   /** Flotte im Hafen: wartende Schiffe an der Kaimauer, aus- und einlaufende Schiffe, Stapellauf. */
@@ -798,8 +932,9 @@ class Engraving implements SceneApi {
 
   private syncAmbient(s: GameState, tq: number): void {
     const still = this.opts.reducedMotion;
+    const lowFx = this.quality() !== 'high';
     // Moewen
-    const g = still ? 0 : 4;
+    const g = still ? 0 : lowFx ? 2 : 4;
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3(1, 1, 1);
     for (let k = 0; k < g; k++) {
       const a = tq * 0.35 + k * 1.7;
@@ -810,6 +945,29 @@ class Engraving implements SceneApi {
       this.gullIM.setMatrixAt(k, m);
     }
     this.gullIM.count = g; this.gullIM.instanceMatrix.needsUpdate = true;
+    // Wolken ziehen langsam (im 12-fps-Raster), ruhig: stehen
+    if (this.clouds) {
+      const cl = this.clouds;
+      this.cloudBase.forEach(([x0, y, z, k], i) => {
+        const span = 170;
+        const x = still ? x0 : (((x0 + tq * 0.25 + 60) % span) + span) % span - 60;
+        m.compose(v.set(x, y, z), q.identity(), sc.set(k, k, k));
+        cl.setMatrixAt(i, m);
+      });
+      cl.count = this.cloudBase.length; cl.instanceMatrix.needsUpdate = true;
+    }
+    // Rauch aus dem Schornstein im Dorf
+    let sn = 0;
+    if (!still && s.coast !== 'reef') {
+      const puffs = lowFx ? 4 : 7;
+      for (let k = 0; k < puffs; k++) {
+        const f = ((tq * 0.18 + k / puffs) % 1);
+        const r = 0.22 + f * 0.5;
+        m.compose(v.set(this.chimney.x + f * 1.6 + Math.sin(f * 6 + k) * 0.15, this.chimney.y + f * 3.0, this.chimney.z), q.identity(), sc.set(r, r * 0.8, r));
+        this.smokeIM.setMatrixAt(sn++, m);
+      }
+    }
+    this.smokeIM.count = sn; this.smokeIM.instanceMatrix.needsUpdate = true;
     // Wimpel (Rueckenwind: staerker)
     const wind = s.tailwindLog.length > 0 && s.t - s.tailwindLog[s.tailwindLog.length - 1] < 2;
     const fl = still ? 0 : Math.floor(tq * ANIM_FPS) % (wind ? 2 : 4);
@@ -873,7 +1031,12 @@ class Engraving implements SceneApi {
           if (this.opts.reducedMotion) break;
           this.ghosts.push({ cls: e.cls, x: this.slipX(e.slip), t0: this.now, kept: e.kept });
           const look = LOOKS[e.cls];
-          setTimeout(() => this.splash(new THREE.Vector3(this.slipX(e.slip), WATER_Y + 0.2, SHORE_Z + look.L / 2 + 1), 10), 1400);
+          const at = new THREE.Vector3(this.slipX(e.slip), WATER_Y + 0.05, SHORE_Z + look.L / 2 + 1);
+      setTimeout(() => {
+        this.splash(at.clone().setY(WATER_Y + 0.2), 10 + Math.round(look.L));
+        this.rings.push({ p: at.clone(), t0: this.now, dur: 1400, size: 1 + look.L * 0.25 });
+        this.dirty = true;
+      }, 1400);
           break;
         }
         case 'goal':
@@ -925,16 +1088,43 @@ class Engraving implements SceneApi {
       return true;
     });
     this.dustIM.count = n; this.dustIM.instanceMatrix.needsUpdate = true;
-    return this.flyers.length > 0 || this.specks.length > 0 || this.ghosts.length > 0 || this.reveal.size > 0;
+    // Wellenringe auf dem Wasser
+    n = 0;
+    this.rings = this.rings.filter((r) => {
+      const t = (this.now - r.t0) / r.dur;
+      if (t >= 1) return false;
+      const e = 1 - (1 - t) * (1 - t);
+      const k = r.size * (0.3 + e);
+      m.compose(v.copy(r.p), q.setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)), sc.set(k * 1.6, k, 1));
+      if (n < 4) this.ringIM.setMatrixAt(n++, m);
+      return true;
+    });
+    this.ringIM.count = n; this.ringIM.instanceMatrix.needsUpdate = true;
+    // fliegende Muetzen
+    n = 0;
+    this.caps = this.caps.filter((c) => {
+      const t = (this.now - c.t0) / 1000;
+      if (t * 1000 >= c.life) return false;
+      v.copy(c.p).addScaledVector(c.v, t);
+      v.y -= 4.9 * t * t;
+      q.setFromEuler(new THREE.Euler(t * 7, 0, t * 5));
+      m.compose(v, q, sc.set(0.36, 0.12, 0.36));
+      if (n < 16) this.capIM.setMatrixAt(n++, m);
+      return true;
+    });
+    this.capIM.count = n; this.capIM.instanceMatrix.needsUpdate = true;
+    const cine = this.cinema !== null;
+    return cine || this.flyers.length > 0 || this.specks.length > 0 || this.ghosts.length > 0 || this.reveal.size > 0 || this.rings.length > 0 || this.caps.length > 0;
   }
 
   // ---------- Kamera ----------
   private defaultCam(s: GameState): void {
+    if (this.cinema) return;
     const beach = s.tier === 0 && s.berths <= 2 && !s.kontor;
-    const phone = this.opts.phone || this.cssW < 600;
+    const phone = this.isPhone();
     if (!this.userZoom) this.zoomLevel = beach ? 0 : (s.berths > 4 && !phone && this.cssW >= 900 ? 2 : 1);
     if (!this.userPanned) {
-      if (beach) this.camXGoal = SLIP_X0 - 1.2 + (s.berths - 1) * this.gap * 0.5;
+      if (beach) this.camXGoal = SLIP_X0 - 1.6 + (s.berths - 1) * this.gap * 0.5;
       else this.camXGoal = this.zoomLevel === 2 ? (this.slipX(0) + this.rightEdge + 20) / 2 - 6 : this.slipX(Math.max(0, (s.berths - 1) / 2)) - 2;
     }
   }
@@ -943,15 +1133,20 @@ class Engraving implements SceneApi {
     return [-30, this.rightEdge + 34];
   }
 
-  private placeCamera(): void {
-    const phone = this.opts.phone || this.cssW < 600;
+  /** Sichtbare Hoehe in Welt-Einheiten fuer Zoomstufe l bei aktuellem Seitenverhaeltnis. */
+  private viewHeight(l: number): number {
+    const phone = this.isPhone();
     const tablet = !phone && this.cssW < 1100;
-    const target = zoomHeights(phone, tablet)[this.zoomLevel];
-    this.viewH = target;
     const aspect = this.W / this.H;
-    // hochkant: Hoehe so begrenzen, dass die Breite reicht
-    let vh = this.viewH;
-    if (aspect < 1) vh = Math.max(vh * 0.8, this.viewH * 0.9 / Math.max(aspect, 0.6) * 0.75);
+    const [h, w] = zoomView(phone, tablet)[l];
+    return Math.max(h, w > 0 ? w / aspect : 0);
+  }
+
+  private placeCamera(): void {
+    const phone = this.isPhone();
+    const aspect = this.W / this.H;
+    const vh = this.viewHeight(this.zoomLevel);
+    this.viewH = vh;
     const [lo, hi] = this.extents();
     const halfW = vh * aspect / 2;
     this.camXGoal = Math.min(Math.max(this.camXGoal, lo + halfW * 0.6), hi - halfW * 0.6);
@@ -960,9 +1155,15 @@ class Engraving implements SceneApi {
       const d = this.camXGoal - this.camX;
       this.camX = Math.abs(d) < 0.01 ? this.camXGoal : this.camX + d * 0.18;
     }
-    const tz = this.zoomLevel === 0 ? SLIP_Z + 0.8 : this.zoomLevel === 1 ? (phone ? -0.6 : -2.5) : -4.5;
-    const ty = this.zoomLevel === 0 ? 0.8 : 1.5;
-    const tgt = new THREE.Vector3(this.camX, ty, tz);
+    // Ziel so legen, dass das Meer unten einen festen Anteil hat und oben Hang, Dorf und Himmel bleiben
+    // Bodenpunkte in der Bildmitte: dx = dz * tan(yaw); senkrechte Bildlage v = -cos(p)*dy - sin(p)/cos(yaw)*dz
+    const sinP = Math.sin(CAMERA.pitch) / Math.cos(CAMERA.yaw);
+    const f = seaShare(phone, aspect < 1);
+    const ty = 0.5;
+    const tz = SHORE_Z - ((0.5 - f) * vh - ty * Math.cos(CAMERA.pitch)) / sinP;
+    // camX meint die Bildmitte auf Hoehe der Hellinge
+    const tx = this.camX - (SLIP_Z - tz) * Math.tan(CAMERA.yaw);
+    const tgt = new THREE.Vector3(tx, ty, tz);
     const c = this.cam;
     c.left = -vh * aspect / 2; c.right = vh * aspect / 2; c.top = vh / 2; c.bottom = -vh / 2;
     c.updateProjectionMatrix();
@@ -981,6 +1182,50 @@ class Engraving implements SceneApi {
     c.updateMatrixWorld();
     const o2 = new THREE.Vector3(0, 0, 0).project(c);
     (this.waterMat.uniforms.uCamOff.value as THREE.Vector2).set(-Math.round((o2.x * 0.5 + 0.5) * this.W), -Math.round((o2.y * 0.5 + 0.5) * this.H));
+  }
+
+  /** Kamerafahrt beim Stapellauf: heran (Stufe nah), halten, zurueck. */
+  private runCinema(): void {
+    const c = this.cinema;
+    if (!c) return;
+    const t = this.now - c.t0;
+    if (t < c.dur) {
+      this.camXGoal = c.x;
+      if (this.zoomLevel !== 0 && t < 200) this.setZoom(0);
+      return;
+    }
+    this.cinema = null;
+    this.camXGoal = c.prevX;
+    this.userPanned = c.prevPanned;
+    this.userZoom = c.prevUserZoom;
+    this.setZoom(c.prevZoom);
+  }
+
+  launchMoment(slip: number, cls: number, firstOfClass: boolean): void {
+    const look = LOOKS[cls];
+    const x = this.slipX(slip);
+    if (!this.opts.reducedMotion) {
+      // Muetzen fliegen bei den Figuren am Bauplatz
+      for (let k = 0; k < 5; k++) {
+        const side = k % 2 ? 1 : -1;
+        this.caps.push({ p: new THREE.Vector3(x + side * (look.B / 2 + 0.8), 1.55, SLIP_Z - 1 + k * 0.6), v: new THREE.Vector3(side * 0.6, 4 + Math.random() * 1.5, 0.4), t0: this.now + k * 60, life: 1100 });
+      }
+      if (this.caps.length > 16) this.caps.splice(0, this.caps.length - 16);
+    }
+    if (firstOfClass && !this.opts.reducedMotion && !this.cinema) {
+      this.cinema = { t0: this.now, dur: 2300, x, prevZoom: this.zoomLevel, prevX: this.camXGoal, prevPanned: this.userPanned, prevUserZoom: this.userZoom };
+      this.userPanned = true; this.userZoom = true;
+    }
+    this.dirty = true;
+  }
+
+  focusArea(area: SceneArea): void {
+    this.userPanned = true;
+    if (area === 'timber') this.camXGoal = -15;
+    else if (area === 'harbour') this.camXGoal = this.rightEdge + 8;
+    else this.camXGoal = this.slipX(Math.max(0, ((this.stateRef?.berths ?? 1) - 1) / 2)) - 2;
+    if (this.zoomLevel === 0 && area !== 'yard') this.setZoom(1);
+    this.dirty = true;
   }
 
   focusSlip(i: number): void {
@@ -1032,6 +1277,7 @@ class Engraving implements SceneApi {
     this.lastTick = tick;
     this.dirty = false;
     this.defaultCam(s);
+    this.runCinema();
     this.sync(s, tq);
     this.waterMat.uniforms.uTime.value = ambient ? tq : 0;
     this.placeCamera();
@@ -1127,17 +1373,37 @@ class Engraving implements SceneApi {
   private toCss(p: THREE.Vector3): { x: number; y: number; visible: boolean } {
     const v = p.clone().project(this.cam);
     const w = this.W * this.p / this.dpr, h = this.H * this.p / this.dpr;
-    const x = (v.x * 0.5 + 0.5) * w, y = (1 - (v.y * 0.5 + 0.5)) * h;
+    // auf ganze Stichpixel runden (Schilder zittern sonst gegen die Szene)
+    const st = this.p / this.dpr;
+    const x = Math.round((v.x * 0.5 + 0.5) * w / st) * st, y = Math.round((1 - (v.y * 0.5 + 0.5)) * h / st) * st;
     return { x, y, visible: x >= 0 && y >= 0 && x <= w && y <= h };
   }
 
-  anchor(what: { slip: number } | { kontor: true } | { bottle: true }): { x: number; y: number; visible: boolean } | null {
+  anchor(what: AnchorQuery): { x: number; y: number; visible: boolean } | null {
     if ('slip' in what) {
       const v = this.slipViews[what.slip];
-      if (!v) return null;
+      if (!v) {
+        // noch nicht gebauter Bauplatz (Vorzeichnung / Ruine)
+        const st = this.stateRef;
+        if (!st || what.slip !== st.berths) return null;
+        return this.toCss(new THREE.Vector3(this.slipX(what.slip), what.top ? 3.2 : 1.2, SLIP_Z));
+      }
       const look = LOOKS[v.cls];
+      if (what.top) {
+        // ueber der Mastspitze (bzw. dem Rumpf), mit Luft fuer ein Schild
+        const h = HULL_Y + look.D + (look.masts ? look.D * 2.6 + 1.2 : 1.6) + 0.8;
+        return this.toCss(new THREE.Vector3(0, h, 0).applyMatrix4(v.group.matrixWorld));
+      }
       const p = new THREE.Vector3(look.L / 2 - 0.3, HULL_Y + look.D * 1.4, 0).applyMatrix4(v.group.matrixWorld);
       return this.toCss(p);
+    }
+    if ('station' in what) {
+      const key: Record<StationId, string> = { woodcutter: 'hut', sawpit: 'sawpit', carpenter: 'bench', ropewalk: 'ropewalk' };
+      const b = this.buildings.get(key[what.station]);
+      if (!b) return null;
+      const top: Record<StationId, number> = { woodcutter: 2.6, sawpit: 3.4, carpenter: 2.8, ropewalk: 2.4 };
+      const r = this.toCss(b.position.clone().add(new THREE.Vector3(0, top[what.station], 0)));
+      return { ...r, visible: r.visible && b.visible };
     }
     if ('kontor' in what) return this.toCss(this.pennant.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.6, 0)));
     if (!this.bottle.visible) return null;

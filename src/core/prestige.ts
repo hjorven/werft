@@ -47,6 +47,7 @@ export function newCoast(s: GameState, picks: Record<number, HeirloomId> = {}, e
   n.keepNew = s.keepNew;
   n.masterPayback = s.masterPayback;
   n.log = [{ t: 0, e: 'coast:' + n.coast }];
+  n.story = { seen: s.story?.seen ?? [], ch: [], base: { launched: s.stats.launched, kept: s.stats.kept, trips: s.stats.trips, perClass: [...s.stats.perClass] } };
   applyRunStart(n);
   return n;
 }

@@ -96,9 +96,31 @@ export const engraveFrag = /* glsl */ `
       float wu = fwidth(u) * 1.0;
       if (fract(u) < wu) ink = 1.0;
     } else if (mode > 3.5 && mode < 4.5) {
-      vec2 c = floor(gl_FragCoord.xy);
-      float shore = clamp((vWorld.z + 2.0) / 6.0, 0.0, 1.0);
-      ink = step(0.997 - 0.012 * shore * (1.0 - uSnow), hh(c));
+      // Sand: feine, versetzte Punktreihen nur am Ufer, zum Wasser hin dichter (kein Rauschen im Land)
+      float shore = clamp((vWorld.z - 0.2) / 3.0, 0.0, 1.0);
+      float row = floor(p.y / 3.0);
+      float col = floor((p.x + mod(row, 2.0) * 2.0) / 4.0);
+      bool dot = mod(p.y, 3.0) < 0.5 && mod(p.x + mod(row, 2.0) * 2.0, 4.0) < 0.5;
+      ink = (dot && hh(vec2(col, row)) < shore * shore * 0.9 * (1.0 - uSnow)) ? 1.0 : 0.0;
+    } else if (mode > 6.5) {
+      // Ferner Hang: weite, gebrochene Diagonalen, Schatten dichter
+      float sp2 = sp * 2.0 + 1.0;
+      float u = p.x + p.y;
+      float rowd = floor(u / sp2);
+      float seg = floor((p.x - p.y) / (10.0 + hh(vec2(rowd, 5.0)) * 14.0));
+      float keep = step(0.45 - (1.0 - ndl) * 0.6, hh(vec2(seg, rowd)));
+      ink = (mod(u, sp2) < 0.5 ? 1.0 : 0.0) * keep;
+    } else if (mode > 5.5) {
+      // Himmel: waagerechte Linien, am Horizont dicht, nach oben ausduennend, in Stuecken
+      float hgt = vWorld.y;
+      float fade = clamp(1.0 - (hgt - 2.5) / 7.0, 0.0, 1.0);
+      fade *= fade;
+      float row = floor(p.y / (sp + 2.0));
+      float segL = 18.0 + hh(vec2(row, 3.0)) * 40.0;
+      float seg = floor((p.x + hh(vec2(row, 1.0)) * 50.0) / segL);
+      float keep = step(1.0 - fade * 0.7, hh(vec2(seg, row)));
+      ink = (mod(p.y, sp + 2.0) < 0.5 ? 1.0 : 0.0) * keep;
+      ink *= step(0.02, fade);
     } else if (mode > 4.5) {
       vec2 c = floor(gl_FragCoord.xy);
       ink = step(0.45, fract(c.x / 3.0)) * step(0.3, hh(vec2(c.x, floor(c.y / 4.0))));
