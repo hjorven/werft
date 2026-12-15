@@ -1,0 +1,22 @@
+<!doctype html><html><head><meta charset="utf-8"><title>audio dev</title></head><body>
+<button id="b">go</button><script type="module">
+import { createAudio } from './engine.ts';
+const a = createAudio();
+const ALL = ['hammer','hammerSoft','figureHammer','saw','pluck','bell','bellSmall','splash','coins','wind','gull','foghorn','quill','glass','chord','fanfare','paper','creak','bottle'];
+document.getElementById('b').addEventListener('click', async () => {
+  a.unlock();
+  await new Promise(r => setTimeout(r, 300));
+  window.__ready = a.ready;
+  for (const s of ALL) a.play(s);
+  let hammers = 0; for (let i = 0; i < 30; i++) a.play('hammer');
+  const d = []; for (let i = 0; i < 3; i++) d.push(a.playOnGrid('figureHammer'));
+  a.setAmbience({ on: true, coast: 'home' });
+  a.setVolumes({ master: 0.5, fx: 0.5, ambience: 0.5 });
+  a.setAmbience({ on: true, coast: 'ice', winter: true });
+  a.suspend(); a.resume();
+  window.__grid = d;
+  await new Promise(r => setTimeout(r, 2500));
+  a.setAmbience({ on: false, coast: 'home' });
+  window.__done = true;
+});
+</script></body></html>

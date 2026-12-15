@@ -1,0 +1,2 @@
+html, body { margin: 0; height: 100%; background: #eee; }
+canvas { display: block; touch-action: none; }

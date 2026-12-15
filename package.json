@@ -1,0 +1,30 @@
+{
+  "name": "werft",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Keel & Plank, an idle shipyard game: build a fleet plank by plank.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node tools/postbuild.mjs",
+    "preview": "vite preview --port 4173 --strictPort",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "balance": "vite-node tools/balance.ts",
+    "e2e": "playwright test --trace off"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.20.8",
+    "@types/three": "0.187.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.3",
+    "vite-node": "6.0.0",
+    "vitest": "5.1.2",
+    "wrangler": "4.173.1"
+  }
+}
